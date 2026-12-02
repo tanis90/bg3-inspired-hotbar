@@ -82,6 +82,13 @@ export class DragDropManager {
                 try {
                     dragData = JSON.parse(event.dataTransfer.getData("text/plain"));
                     if(dragData.uuid) {
+                        // Actor hotbars only accept documents owned by that Actor.
+                        // Macros / compendium-only references are not part of
+                        // hudLayout v1.
+                        if (ui.BG3HOTBAR.manager.actor && !ui.BG3HOTBAR.manager.isActorItemUuid(dragData.uuid)) {
+                            ui.notifications.warn("Only items owned by this actor can be placed on the hotbar.");
+                            return;
+                        }
                         // Prevent cross-actor item placement
                         const splitUUID = dragData.uuid.split('.');
                         if(splitUUID.indexOf('Actor') > -1) {

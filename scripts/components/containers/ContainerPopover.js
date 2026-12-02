@@ -4,7 +4,6 @@ import { BG3Component } from "../component.js";
 import { GridContainer } from "./GridContainer.js";
 import { fromUuid } from "../../utils/foundryUtils.js";
 import { BG3CONFIG } from "../../utils/config.js";
-import { AutoSort } from "../../features/AutoSort.js";
 
 /**
  * Container Popover component for displaying container contents in a grid layout
@@ -229,10 +228,7 @@ export class ContainerPopover extends BG3Component {
 
             gridData.items = reconciled;
 
-            // If reconciliation removed any entries, persist the cleaned layout
-            if (Object.keys(reconciled).length !== Object.keys(sanitizedSaved).length) {
-                await this.saveContainerLayout(reconciled);
-            }
+            // Do not persist cleanup performed only for display.
         } else if (contents.length > 0) {
             // Create default layout from contents
             contents.forEach((item, index) => {
@@ -243,9 +239,9 @@ export class ContainerPopover extends BG3Component {
                     gridData.items[slotKey] = { uuid: item.uuid };
                 }
             });
-            
-            // Save the default layout
-            await this.saveContainerLayout(gridData.items);
+
+            // Default popover projection is display-only; it is not written
+            // until the user explicitly edits the popover.
         }
 
         return gridData;
@@ -461,36 +457,10 @@ export class ContainerPopover extends BG3Component {
                 await this.saveContainerLayout({});
                 this.gridContainer.data.items = {};
                 this.gridContainer.render();
-            } else if (action === 'populate') {
-                // Populate only from items within this container (bag)
-                try {
-                    const contents = await this.getContainerContents();
-                    const entries = contents.map((it) => ({ uuid: it?.uuid })).filter((e) => e.uuid);
-                    const sorted = await AutoSort.sortUuidEntries(entries);
-
-                    // Build new layout rows-first within grid bounds
-                    const cols = this.gridContainer.data.cols;
-                    const rows = this.gridContainer.data.rows;
-                    const newItems = {};
-                    let c = 0, r = 0;
-                    for (const entry of sorted) {
-                        if (r >= rows) break;
-                        newItems[`${c}-${r}`] = { uuid: entry.uuid };
-                        c++;
-                        if (c >= cols) { c = 0; r++; }
-                    }
-
-                    this.gridContainer.data.items = newItems;
-                    await this.gridContainer.render();
-                    await this.saveContainerLayout(newItems);
-                } catch (err) {
-                    console.error("BG3 Container Popover | Error populating from bag:", err);
-                }
-            } else if (action === 'sort') {
-                // Call original sort action first
-                await originalMenuItemAction.call(this.gridContainer, action);
-                // Then save the sorted layout to container
-                await this.saveContainerLayout(this.gridContainer.data.items);
+            } else if (action === 'populate' || action === 'sort') {
+                // Retired from reachable UI; delegate to the fail-closed base
+                // implementation rather than rewriting the popover contents.
+                return originalMenuItemAction.call(this.gridContainer, action);
             } else {
                 return originalMenuItemAction.call(this.gridContainer, action);
             }

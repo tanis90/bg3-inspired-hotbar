@@ -9,6 +9,8 @@ export class WeaponContainer extends BG3Component {
             combat: [],
             weapon: []
         }
+        this.grids = new Map();
+        this._activeSetOverride = null;
     }
 
     get classes() {
@@ -16,11 +18,16 @@ export class WeaponContainer extends BG3Component {
     }
 
     get activeSet() {
-        return this.actor.getFlag(BG3CONFIG.MODULE_NAME, 'activeSet') ?? 0;
+        if (Number.isFinite(this._activeSetOverride)) return this._activeSetOverride;
+        const manager = ui.BG3HOTBAR?.manager;
+        if (manager?.layout) return Number(manager.layoutActiveSet) || 0;
+        // Legacy flag is read-only compatibility when no hudLayout exists.
+        const legacy = this.actor?.getFlag?.(BG3CONFIG.MODULE_NAME, 'activeSet');
+        return Number.isFinite(Number(legacy)) ? Number(legacy) : 0;
     }
 
-    set activeSet(index) {
-        this.actor.setFlag(BG3CONFIG.MODULE_NAME, 'activeSet', index);
+    applyActiveSet(index) {
+        this._activeSetOverride = index;
         this.element.setAttribute('data-active-set', index);
         for(let i = 0; i < this.components.weapon.length; i++) {
             const container = this.components.weapon[i].element;
@@ -32,63 +39,40 @@ export class WeaponContainer extends BG3Component {
         }
     }
 
+    /**
+     * Weapon set switching is a layout preference only. It must never change
+     * Actor item equipment state.
+     */
     async switchSet(c) {
-        if(c.index === this.activeSet && c.oldWeapons === c.data.items) return;
-
-        if(game.settings.get(BG3CONFIG.MODULE_NAME, 'enableWeaponAutoEquip')) {
-            let toUpdate = [];
-            const compareOld = c.index === this.activeSet ? c.oldWeapons : this.components.weapon[this.activeSet].data.items,
-                otherSetsWeapons = this.components.weapon.filter(wc => wc.index !== c.index).flatMap(wc => Object.values(wc.data.items)),
-                activeWeapons = Object.values(this.components.weapon[c.index].data.items),
-                inactiveWeapons = otherSetsWeapons.filter(w => !Object.values(this.components.weapon[c.index].data.items).map(v => v?.uuid).includes(w?.uuid));
-            inactiveWeapons.forEach((data) => {
-                const item = this.actor.items.find(i => i.uuid === data?.uuid);
-                if(item && item.system?.equipped) toUpdate.push({_id: item.id, "system.equipped": 0});
-            });
-            activeWeapons.forEach((data) => {
-                const item = this.actor.items.find(i => i.uuid === data?.uuid);
-                if(item && item.system && item.system.hasOwnProperty('equipped') && !item.system?.equipped) toUpdate.push({_id: item.id, "system.equipped": 1});
-            });
-
-            /* const weaponsList = this.actor.items.filter(w => w.type == 'weapon'),
-                compareOld = c.index === this.activeSet ? c.oldWeapons : this.components.weapon[this.activeSet].data.items;
-            let toUpdate = [];
-            weaponsList.forEach(w => {
-                if(w.system.equipped && !Object.values(c.data.items).find(wc => wc?.uuid && w.id === wc.uuid.split('.').pop())) {
-                    toUpdate.push({_id: w.id, "system.equipped": 0});
-                } else if(!w.system.equipped && Object.values(c.data.items).find(wc => wc?.uuid && w.id === wc.uuid.split('.').pop())) {
-                    toUpdate.push({_id: w.id, "system.equipped": 1});
-                }
-            });
-            Object.values(c.data.items).forEach(nw => {
-                if(!nw?.uuid) return;
-                const itemId = nw.uuid.split('.').pop(),
-                    item = this.actor.items.get(itemId);
-                if(item && item.type !== 'weapon' && !item.system.equipped) toUpdate.push({_id: itemId, "system.equipped": 1});
-            });
-            if(compareOld) {
-                Object.values(compareOld).forEach(ow => {
-                    if(!ow?.uuid) return;
-                    const itemId = ow.uuid.split('.').pop(),
-                        item = this.actor.items.get(itemId);
-                    if(item && item.type !== 'weapon' && item.system.equipped && !Object.values(c.data.items).find(w => w.uuid === ow.uuid)) toUpdate.push({_id: itemId, "system.equipped": 0});
-                });
-            } */
-           
-            // Update active set & equipped items
-            c.oldWeapons = foundry.utils.deepClone(c.data.items);
-            if(toUpdate.length) await this.actor.updateEmbeddedDocuments("Item", toUpdate);
+        if (!c || c.index === this.activeSet) return;
+        const actor = this.actor;
+        if (!actor) {
+            this.applyActiveSet(c.index);
+            return;
         }
-        this.activeSet = c.index;
+        try {
+            const controller = ui.BG3HOTBAR?.controller;
+            if (!controller) throw new Error('layout controller unavailable');
+            await controller.apply(actor, [{ op: 'activeSet', index: c.index }], {
+                baseSpec: ui.BG3HOTBAR.manager.getBaseSpec(),
+            });
+            this.applyActiveSet(c.index);
+        } catch (error) {
+            console.warn('BG3 Hotbar | Weapon set switch failed:', error);
+        }
     }
 
     async render() {
         await super.render();
-        this.components.weapon.forEach(c => {
-            c.element.addEventListener('click', async (e) => this.switchSet(c));
-        });
-        this.switchSet(this.components.weapon[this.activeSet]);
+        this.applyActiveSet(this.activeSet);
         return this.element;
+    }
+
+    async _buildGrid(gridData, type, index) {
+        const container = new GridContainer(gridData);
+        container.index = index;
+        container.id = type;
+        return container;
     }
 
     async _renderInner() {
@@ -97,6 +81,8 @@ export class WeaponContainer extends BG3Component {
             combat: [],
             weapon: []
         };
+        this.grids = new Map();
+        this.element.innerHTML = '';
         // Weapons Containers
         this.components.weapon = this.data.weapon.map((gridData, i) => {
             const container = new GridContainer(gridData);
@@ -104,6 +90,7 @@ export class WeaponContainer extends BG3Component {
             container.id = 'weapon';
             container.element.setAttribute('data-container-index', i);
             container._parent = this;
+            this.grids.set(`weapon:${i}`, container);
 
             return container;
         });
@@ -115,8 +102,76 @@ export class WeaponContainer extends BG3Component {
         combatContainer.locked = game.settings.get(BG3CONFIG.MODULE_NAME, 'lockCombatContainer');
         combatContainer.id = 'combat';
         this.components.combat.push(combatContainer);
+        this.grids.set('combat:0', combatContainer);
         this.element.appendChild(combatContainer.element);
         await combatContainer.render();
         combatContainer.element.classList.toggle('hidden', !game.settings.get(BG3CONFIG.MODULE_NAME, 'showCombatContainer'));
+
+        this.components.weapon.forEach(c => {
+            if (c.element.dataset.weaponClickBound) return;
+            c.element.dataset.weaponClickBound = 'true';
+            c.element.addEventListener('click', async () => this.switchSet(c));
+        });
+    }
+
+    /**
+     * Keyed sync of weapon sets and the combat container. No equipment writes,
+     * no activeSet write unless the user explicitly clicked a set.
+     */
+    async sync(containers) {
+        const weaponData = containers?.weapon ?? [];
+        const combatData = containers?.combat ?? [];
+        let patched = 0;
+
+        // The core's projection is authoritative on every sync; drop any
+        // click-time override so remote activeSet changes win.
+        this._activeSetOverride = null;
+
+        for (let i = 0; i < weaponData.length; i++) {
+            let grid = this.grids.get(`weapon:${i}`);
+            if (!grid) {
+                grid = await this._buildGrid(weaponData[i], 'weapon', i);
+                grid.element.setAttribute('data-container-index', i);
+                grid.element.addEventListener('click', async () => this.switchSet(grid));
+                this.grids.set(`weapon:${i}`, grid);
+                this.components.weapon[i] = grid;
+                this.element.appendChild(grid.element);
+                await grid.render();
+                patched += grid.cells.size;
+                continue;
+            }
+            grid.data = weaponData[i];
+            if (grid._renderedShape !== grid._gridShape()) {
+                await grid.render();
+                patched += grid.cells.size;
+            } else {
+                patched += await grid.syncItems(weaponData[i].items);
+            }
+        }
+
+        if (combatData[0]) {
+            let combat = this.grids.get('combat:0');
+            if (!combat) {
+                combat = await this._buildGrid(combatData[0], 'combat', 0);
+                combat.locked = game.settings.get(BG3CONFIG.MODULE_NAME, 'lockCombatContainer');
+                this.grids.set('combat:0', combat);
+                this.components.combat[0] = combat;
+                this.element.appendChild(combat.element);
+                await combat.render();
+                patched += combat.cells.size;
+            } else {
+                combat.data = combatData[0];
+                if (combat._renderedShape !== combat._gridShape()) {
+                    await combat.render();
+                    patched += combat.cells.size;
+                } else {
+                    patched += await combat.syncItems(combatData[0].items);
+                }
+            }
+            combat.element.classList.toggle('hidden', !game.settings.get(BG3CONFIG.MODULE_NAME, 'showCombatContainer'));
+        }
+
+        this.applyActiveSet(this.activeSet);
+        return patched;
     }
 }

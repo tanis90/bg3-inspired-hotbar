@@ -3,6 +3,7 @@ import { BG3Component } from "../component.js";
 import { BG3CONFIG } from "../../utils/config.js";
 import { MenuContainer } from "./MenuContainer.js";
 import { ControlsManager } from "../../managers/ControlsManager.js";
+import { importHudLayout } from "../../ui/layout-import.js";
 
 export class ControlContainer extends BG3Component {
     constructor(data) {
@@ -44,7 +45,6 @@ export class ControlContainer extends BG3Component {
                         c.data.rows++;
                         c.render();
                     });
-                    ui.BG3HOTBAR.manager.persist();
                 }
             }
         };
@@ -64,7 +64,6 @@ export class ControlContainer extends BG3Component {
                             c.data.rows--;
                             c.render();
                         });
-                        ui.BG3HOTBAR.manager.persist();
                     }
                 }
             }
@@ -151,6 +150,17 @@ export class ControlContainer extends BG3Component {
                     label: game.i18n.localize("BG3.Hotbar.SettingsMenu.ResetLayout"),
                     icon: 'fas fa-rotate',
                     click: async () => {
+                        const actor = ui.BG3HOTBAR.manager.actor;
+                        try {
+                            if (actor) {
+                                await ui.BG3HOTBAR.controller.apply(actor, [{ op: 'reset' }], {
+                                    baseSpec: ui.BG3HOTBAR.manager.getBaseSpec(),
+                                });
+                            }
+                        } catch (error) {
+                            console.error('BG3 Hotbar | Failed to reset layout:', error);
+                            ui.notifications.error('Failed to reset layout.');
+                        }
                         ui.BG3HOTBAR.components.container.components.hotbar.forEach(container => {
                             container.data.rows = BG3CONFIG.ROWS;
                             container.data.cols = BG3CONFIG.INITIAL_COLS;
@@ -158,7 +168,6 @@ export class ControlContainer extends BG3Component {
                             ui.BG3HOTBAR.manager.containers[container.id][container.index].cols = BG3CONFIG.INITIAL_COLS;
                             container.render();
                         });
-                        await ui.BG3HOTBAR.manager.persist();
                     }
                 },
                 clearSettings: {
@@ -191,51 +200,62 @@ export class ControlContainer extends BG3Component {
                     label: game.i18n.localize("BG3.Hotbar.SettingsMenu.ImportLayout"),
                     icon: 'fas fa-file-import',
                     click: () => {
-                        // Create file input
                         const input = document.createElement('input');
                         input.type = 'file';
                         input.accept = '.json';
-                        
+
                         input.onchange = async (e) => {
                           const file = e.target.files[0];
                           if (file) {
                             const reader = new FileReader();
                             reader.onload = async (e) => {
                               try {
-                                const layout = JSON.parse(e.target.result);
-                                // Apply the layout
-                                ui.BG3HOTBAR.manager.containers = layout;
-                                await ui.BG3HOTBAR.manager.persist();
-                                // Recreate UI with new layout
-                                // this.destroy();
-                                ui.BG3HOTBAR.refresh();
+                                const data = JSON.parse(e.target.result);
+                                const actor = ui.BG3HOTBAR.manager.actor;
+                                const controller = ui.BG3HOTBAR.controller;
+                                if (!actor || !controller) {
+                                    ui.notifications.warn('Select an Actor before importing a layout.');
+                                    return;
+                                }
+                                await importHudLayout({
+                                    actor,
+                                    data,
+                                    controller,
+                                    hasCurrentLayout: !!ui.BG3HOTBAR.manager.layout,
+                                    baseSpec: ui.BG3HOTBAR.manager.getBaseSpec(),
+                                });
+                                ui.notifications.info('Hotbar layout imported.');
                               } catch (error) {
                                 console.error('Failed to import layout:', error);
-                                ui.notifications.error('Failed to import layout');
+                                ui.notifications.error(error?.code ? `Failed to import layout: ${error.code}` : 'Failed to import layout');
                               }
                             };
                             reader.readAsText(file);
                           }
                         };
-                        
+
                         input.click();
                     }
                 },
                 exportSettings: {
                     label: game.i18n.localize("BG3.Hotbar.SettingsMenu.ExportLayout"),
                     icon: 'fas fa-file-export',
-                    click: () => {
-                        // Export current layout as JSON
-                        const layout = ui.BG3HOTBAR.manager.containers;
-                        const dataStr = JSON.stringify(layout, null, 2);
-                        const dataUri = 'data:application/json;charset=utf-8,' + encodeURIComponent(dataStr);
-                        
-                        const exportName = 'bg3-hotbar-layout.json';
-                        
-                        const linkElement = document.createElement('a');
-                        linkElement.setAttribute('href', dataUri);
-                        linkElement.setAttribute('download', exportName);
-                        linkElement.click();
+                    click: async () => {
+                        try {
+                            const actor = ui.BG3HOTBAR.manager.actor;
+                            const layout = actor
+                                ? (await ui.BG3HOTBAR.layout.read(actor)).layout
+                                : game.settings.get(BG3CONFIG.MODULE_NAME, 'gmHotbarData');
+                            const dataStr = JSON.stringify(layout ?? null, null, 2);
+                            const dataUri = 'data:application/json;charset=utf-8,' + encodeURIComponent(dataStr);
+                            const linkElement = document.createElement('a');
+                            linkElement.setAttribute('href', dataUri);
+                            linkElement.setAttribute('download', 'bg3-hotbar-layout.json');
+                            linkElement.click();
+                        } catch (error) {
+                            console.error('Failed to export layout:', error);
+                            ui.notifications.error('Failed to export layout');
+                        }
                     }
                 }
             }

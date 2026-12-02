@@ -1,0 +1,29 @@
+name: layout-core
+
+on:
+  push:
+    paths:
+      - "scripts/layout/**"
+      - "scripts/ui/**"
+      - "tests/layout/**"
+      - "tests/ui/**"
+      - "package.json"
+      - ".github/workflows/layout-core.yml"
+  pull_request:
+    paths:
+      - "scripts/layout/**"
+      - "scripts/ui/**"
+      - "tests/layout/**"
+      - "tests/ui/**"
+      - "package.json"
+      - ".github/workflows/layout-core.yml"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm test

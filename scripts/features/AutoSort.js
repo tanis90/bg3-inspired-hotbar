@@ -57,29 +57,28 @@ export class AutoSort {
             // Sort items using unified priority ordering
             this._sortItems(items);
 
-            // Clear container
-            container.data.items = {};
-
-            // Re-add items in sorted order
-            let r = 0;
-            let c = 0;
             const cols = container.data.cols || 5;
             const rows = container.data.rows || 3;
+            const capacity = Math.max(0, Number(cols) * Number(rows));
+            if (items.length > capacity) {
+                // Fail closed: sorting used to truncate and then hide the
+                // overflow through persist(). Leave the container untouched.
+                console.warn(`BG3 Hotbar | Sort skipped: ${items.length} items do not fit ${cols}x${rows}.`);
+                ui.notifications?.warn?.("Sort skipped: the container does not have enough slots.");
+                return false;
+            }
 
+            const nextItems = {};
+            let r = 0;
+            let c = 0;
             for (const item of items) {
-                // Stop if we've run out of grid space
-                if (r >= rows) break;
-                
                 const slotKey = `${c}-${r}`;
                 if (item.uuid) {
-                    container.data.items[slotKey] = {
+                    nextItems[slotKey] = {
                         uuid: item.uuid,
-                        // Keep any additional data that might exist
                         ...(item.sortData && { sortData: item.sortData })
                     };
                 }
-
-                // Move to next position
                 c++;
                 if (c >= cols) {
                     c = 0;
@@ -87,21 +86,26 @@ export class AutoSort {
                 }
             }
 
+            // Commit only after the complete sorted list was built.
+            container.data.items = nextItems;
+
             // Render container and persist changes
             if (container.render) {
                 container.render();
             }
-            
+
             // Only persist for regular containers, not container popovers
             // (Container popovers handle their own persistence via ContainerPopover.saveContainerLayout)
             if (!container.id?.startsWith('container_') && ui.BG3HOTBAR?.manager?.persist) {
                 await ui.BG3HOTBAR.manager.persist();
             }
 
-            ui.notifications.info("Container sorted successfully.");
+            ui.notifications?.info?.("Container sorted successfully.");
+            return true;
         } catch (error) {
             console.error("Error sorting container:", error);
-            ui.notifications.error("Failed to sort container. See console for details.");
+            ui.notifications?.error?.("Failed to sort container. See console for details.");
+            return false;
         }
     }
 
