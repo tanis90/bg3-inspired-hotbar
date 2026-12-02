@@ -3,6 +3,7 @@ import { fromUuid } from "../../utils/foundryUtils.js";
 import { ControlsManager } from "../../managers/ControlsManager.js";
 import { MenuContainer } from "./MenuContainer.js";
 import { ContainerPopover } from "./ContainerPopover.js";
+import { collectActivationTypes } from "../../ui/activation-types.js";
 
 export class GridCell extends BG3Component {
     constructor(data, parent) {
@@ -35,11 +36,13 @@ export class GridCell extends BG3Component {
         let itemData = await this.item,
             data = super.getData();
         if(itemData) {
+            const activationTypes = collectActivationTypes(itemData);
             data = {...data, ...{
                     uuid: itemData.uuid,
                     name: itemData.name,
                     icon: itemData.img ?? 'icons/svg/book.svg',
-                    actionType: itemData.system?.activation?.type?.toLowerCase() ?? itemData.activation?.type?.toLowerCase() ?? null,
+                    actionType: itemData.system?.activation?.type?.toLowerCase() ?? itemData.activation?.type?.toLowerCase() ?? activationTypes[0] ?? null,
+                    activationTypes,
                     itemType: itemData.type,
                     quantity: itemData.system?.quantity && itemData.system?.quantity > 1 ? itemData.system?.quantity : false
                 },
@@ -52,6 +55,11 @@ export class GridCell extends BG3Component {
             if(itemData.type === 'feat') data = {...data, ...{featType: itemData.system?.type?.value || 'default'}};
         }
         return data;
+    }
+
+    setItem(item) {
+        this.data.item = item ?? null;
+        return this;
     }
 
     get item() {
@@ -199,6 +207,10 @@ export class GridCell extends BG3Component {
                 await ui.BG3HOTBAR.manager.persist();
                 break;
             case 'macro':
+                if (ui.BG3HOTBAR.manager.actor) {
+                    ui.notifications.warn("Macros can only be placed on the GM hotbar.");
+                    break;
+                }
                 try {
                     const cls = getDocumentClass("Macro"),
                         macro = new cls({name: cls.defaultName({type: "chat"}), type: "chat", scope: "global"}),
@@ -228,6 +240,8 @@ export class GridCell extends BG3Component {
     }
 
     async _registerEvents() {
+        if (this._eventsRegistered) return;
+        this._eventsRegistered = true;
         this.element.addEventListener('click', async (e) => {
             e.preventDefault();
             // e.stopPropagation();
@@ -417,18 +431,12 @@ export class GridCell extends BG3Component {
         if(this.data.item) {
             const itemData = await this.item;
             if(itemData) {
-                this.element.dataset.actionType = itemData.system?.activation?.type?.toLowerCase() ?? itemData.activation?.type?.toLowerCase() ?? null;
+                const activationTypes = collectActivationTypes(itemData);
+                this.element.dataset.itemUuid = itemData.uuid;
+                this.element.dataset.actionType = itemData.system?.activation?.type?.toLowerCase() ?? itemData.activation?.type?.toLowerCase() ?? activationTypes[0] ?? null;
+                this.element.dataset.activationTypes = activationTypes.join(',');
+                this.element.dataset.activityActionTypes = activationTypes.join(',');
                 this.element.dataset.itemType = itemData.type;
-
-                if (itemData.system?.activities) {
-                    const activityActionTypes = itemData.system.activities
-                      .values()
-                      .toArray()
-                      .filter((a) => !!a.activation?.type)
-                      .map((a) => a.activation.type);
-
-                    this.element.dataset.activityActionTypes = [...new Set(activityActionTypes)].join(',');
-                }
 
                 switch (itemData.type) {
                     case 'spell':
@@ -448,10 +456,66 @@ export class GridCell extends BG3Component {
                         break;
                 }
             }
-        } else if($(this.element).hasClass('has-2h')) {
-            this.element.classList.remove('has-2h');
-            this._parent.element.style.removeProperty('--bg-2h');
+        } else {
+            delete this.element.dataset.itemUuid;
+            delete this.element.dataset.actionType;
+            delete this.element.dataset.activationTypes;
+            delete this.element.dataset.activityActionTypes;
+            delete this.element.dataset.itemType;
+            delete this.element.dataset.preparationMode;
+            delete this.element.dataset.level;
+            delete this.element.dataset.featType;
+            if($(this.element).hasClass('has-2h')) {
+                this.element.classList.remove('has-2h');
+                this._parent.element.style.removeProperty('--bg-2h');
+            }
         }
+    }
+
+    /**
+     * Refresh only the uses/quantity badges on an existing cell. Unlike
+     * `_renderInner`, this never replaces the cell's DOM node.
+     */
+    async refreshUses() {
+        const itemData = await this.item;
+        if (!itemData) return false;
+
+        const canShowUses = itemData.hasLimitedUses &&
+            (game.user.isGM || !itemData.system?.hasOwnProperty('identified') || itemData.system.identified);
+        const uses = itemData.system?.uses;
+        const max = Number(uses?.max ?? 0);
+        const value = Number(uses?.value ?? 0);
+
+        let usesEl = this.element.querySelector('.hotbar-item-uses');
+        if (canShowUses && max > 0) {
+            if (!usesEl) {
+                usesEl = document.createElement('div');
+                usesEl.classList.add('hotbar-item-uses');
+                const image = this.element.querySelector('.hotbar-item');
+                if (image?.parentElement) image.parentElement.appendChild(usesEl);
+                else this.element.appendChild(usesEl);
+            }
+            usesEl.textContent = `${value}/${max}`;
+            usesEl.classList.toggle('depleted', value === 0);
+            this.element.querySelector('.hotbar-item')?.classList.toggle('depleted', value === 0);
+        } else if (usesEl) {
+            usesEl.remove();
+        }
+
+        const quantity = itemData.system?.quantity;
+        let quantityEl = this.element.querySelector('.hotbar-item-quantity');
+        if (quantity && quantity > 1) {
+            if (!quantityEl) {
+                quantityEl = document.createElement('div');
+                quantityEl.classList.add('hotbar-item-quantity');
+                this.element.appendChild(quantityEl);
+            }
+            quantityEl.textContent = String(quantity);
+        } else if (quantityEl) {
+            quantityEl.remove();
+        }
+
+        return true;
     }
 }
 

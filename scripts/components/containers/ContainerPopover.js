@@ -229,10 +229,7 @@ export class ContainerPopover extends BG3Component {
 
             gridData.items = reconciled;
 
-            // If reconciliation removed any entries, persist the cleaned layout
-            if (Object.keys(reconciled).length !== Object.keys(sanitizedSaved).length) {
-                await this.saveContainerLayout(reconciled);
-            }
+            // Do not persist cleanup performed only for display.
         } else if (contents.length > 0) {
             // Create default layout from contents
             contents.forEach((item, index) => {
@@ -243,9 +240,9 @@ export class ContainerPopover extends BG3Component {
                     gridData.items[slotKey] = { uuid: item.uuid };
                 }
             });
-            
-            // Save the default layout
-            await this.saveContainerLayout(gridData.items);
+
+            // Default popover projection is display-only; it is not written
+            // until the user explicitly edits the popover.
         }
 
         return gridData;

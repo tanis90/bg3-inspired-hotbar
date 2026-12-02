@@ -158,7 +158,9 @@ export class FilterContainer extends BG3Component {
             case 'feature':
                 return cell.dataset.itemType === 'feat';
             default:
-                return filter.data.id === cell.dataset.actionType || cell.dataset.activityActionTypes?.split(',').includes(filter.data.id);
+                return filter.data.id === cell.dataset.actionType ||
+                    cell.dataset.activationTypes?.split(',').includes(filter.data.id) ||
+                    cell.dataset.activityActionTypes?.split(',').includes(filter.data.id);
         }
     }
         

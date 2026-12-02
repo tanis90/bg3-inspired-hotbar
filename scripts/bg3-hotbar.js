@@ -5,7 +5,6 @@ import { PortraitContainer } from './components/containers/PortraitContainer.js'
 import { RestTurnContainer } from './components/containers/RestTurnContainer.js';
 import { WeaponContainer } from './components/containers/WeaponContainer.js';
 import { ThemeSettingDialog } from './components/dialog/ThemeSettingDialog.js';
-import { AutoPopulateCreateToken } from './features/AutoPopulateCreateToken.js';
 import { ControlsManager } from './managers/ControlsManager.js';
 import { DragDropManager } from './managers/DragDropManager.js';
 import { HotbarManager } from './managers/HotbarManager.js';
@@ -13,6 +12,8 @@ import { ItemUpdateManager } from './managers/ItemUpdateManager.js';
 import { BG3CONFIG, preloadHandlebarsTemplates } from './utils/config.js';
 import { BG3TooltipManager } from './managers/TooltipManager.js';
 import { AdvContainer } from './components/containers/AdvContainer.js';
+import { createLayoutApi } from './layout/index.js';
+import { HudController } from './ui/hud-controller.js';
 
 export class BG3Hotbar extends Application {
     constructor() {
@@ -31,6 +32,14 @@ export class BG3Hotbar extends Application {
         this.generateTimeout = null;
         this.colorPicker = null;
         this.overrideGMHotbar = false;
+
+        // Public layout API consumed by compat (`ui.BG3HOTBAR.layout`).
+        this.layout = createLayoutApi();
+        this.controller = new HudController({
+            layout: this.layout,
+            host: this._createControllerHost(),
+        });
+        this._renderedIdentity = null;
 
         /** Hooks Event **/
         // Hooks.once("canvasReady", this._onCanvasReady.bind(this));
@@ -72,6 +81,112 @@ export class BG3Hotbar extends Application {
         return {};
     }
 
+    _createControllerHost() {
+        return {
+            getActor: () => this.manager?.actor ?? null,
+            getBaseSpec: () => this.manager?.getBaseSpec?.() ?? null,
+            isEventRelevant: (event) => this._isItemEventRelevant(event),
+            applyProjection: (projection, meta) => this.manager?.applyProjection(projection, meta),
+            fullRender: () => this.render(true),
+            syncProjection: (projection, meta) => this._syncProjection(projection, meta),
+            patchCells: (uuids) => this._patchCells(uuids),
+            patchUses: (uuids) => this._patchUses(uuids),
+            refreshResources: (kinds) => this._refreshResources(kinds),
+        };
+    }
+
+    get diagnostics() {
+        return this.controller?.diagnostics?.snapshot?.() ?? Object.freeze({});
+    }
+
+    _isItemActorCurrent(actor) {
+        const current = this.manager?.actor;
+        if (!current || !actor) return false;
+        if (actor.isToken) {
+            return actor.id === current.id && actor.token?.id === current.token?.id;
+        }
+        return actor.id === current.id;
+    }
+
+    _isItemEventRelevant(event) {
+        const actor = event?.actor ?? event?.item?.parent ?? null;
+        return this._isItemActorCurrent(actor);
+    }
+
+    _allGrids() {
+        const grids = [];
+        const hotbar = this.components?.container;
+        if (hotbar?.grids) grids.push(...hotbar.grids.values());
+        const weapon = this.components?.weapon;
+        if (weapon?.grids) grids.push(...weapon.grids.values());
+        return grids;
+    }
+
+    async _patchCells(uuids) {
+        const wanted = new Set(uuids ?? []);
+        if (wanted.size === 0) return 0;
+        let patched = 0;
+        for (const grid of this._allGrids()) {
+            patched += await grid.patchUuids(wanted);
+        }
+        this.controller?.diagnostics?.cellPatches(patched, 'cosmetic');
+        this.components?.container?.components?.filterContainer?.updateCellFilterState?.();
+        return patched;
+    }
+
+    async _patchUses(uuids) {
+        const wanted = new Set(uuids ?? []);
+        if (wanted.size === 0) return 0;
+        let patched = 0;
+        for (const grid of this._allGrids()) {
+            patched += await grid.patchUses(wanted);
+        }
+        // Uses can also appear in the extended filter pills; refresh that
+        // section without touching hotbar cells.
+        await this.components?.container?.components?.filterContainer?.updateExtendedFilter?.();
+        return patched;
+    }
+
+    async _syncProjection(projection, { reason = null, changedUuids = null } = {}) {
+        let patched = 0;
+        patched += await this.components?.container?.sync?.(this.manager.containers) ?? 0;
+        patched += await this.components?.weapon?.sync?.(this.manager.containers) ?? 0;
+
+        // Structural item updates can keep the same slot while changing
+        // activation data or styles. Refresh just those UUIDs after the keyed
+        // slot diff.
+        const changed = new Set(changedUuids ?? []);
+        if (changed.size > 0) {
+            for (const grid of this._allGrids()) {
+                patched += await grid.patchUuids(changed);
+            }
+        }
+
+        if (reason !== 'uses' && reason !== 'cosmetic') {
+            await this.components?.container?.components?.passiveContainer?.render?.();
+            await this.components?.container?.components?.filterContainer?.updateExtendedFilter?.();
+        }
+
+        this.controller?.diagnostics?.cellPatches(patched, reason);
+        return patched;
+    }
+
+    async _refreshResources(kinds = []) {
+        const set = new Set(kinds);
+        if (set.has('hp') || set.has('death') || set.has('portrait')) {
+            await this.components?.portrait?._renderInner?.();
+        }
+        if (set.has('spells')) {
+            await this.components?.container?.components?.filterContainer?.render?.();
+        }
+        if (set.has('resources')) {
+            await this.components?.container?.components?.filterContainer?.updateExtendedFilter?.();
+        }
+        if (set.has('activeEffects')) {
+            await this.components?.container?.components?.activeContainer?.render?.();
+        }
+    }
+
     async _init() {
 
         this._applyTheme();
@@ -106,77 +221,8 @@ export class BG3Hotbar extends Application {
     }
 
     async _onCreateToken(token) {
-        if (!token?.actor) return;
-        // Strictly avoid autopopulate for player characters on token creation
-        if (token.actor.type === 'character') return;
-        
-        // Check if Token Loot is active and will handle this token
-        const tokenLootAPI = game.modules.get('token-loot')?.api;
-        if (tokenLootAPI?.waitForGrants && game.modules.get('token-loot')?.active) {
-            // Token Loot is active - let it handle the population via the 'token-loot.awarded' hook
-            // The compatibility layer will call AutoPopulateCreateToken.populateUnlinkedToken when ready
-            console.debug('BG3 Hotbar | Skipping immediate population for token, Token Loot will handle it:', token.id);
-            return;
-        }
-        
-        try {
-            await this._waitForTokenItems(token);
-        } catch (e) {
-            // Fail open; do not block HUD if something odd happens
-        }
-        await AutoPopulateCreateToken.populateUnlinkedToken(token);
-    }
-
-    /**
-     * Wait for item grants on freshly created unlinked tokens to settle.
-     * Uses an idle window heuristic and a timeout to avoid races with other modules.
-     * @param {Token|TokenDocument} tokenLike
-     * @param {{timeoutMs?: number, idleMs?: number, pollMs?: number}} opts
-     */
-    async _waitForTokenItems(tokenLike, opts = {}) {
-        const { timeoutMs = 1500, idleMs = 200, pollMs = 50 } = opts;
-        const tokenDoc = tokenLike?.document ?? tokenLike;
-        const actor = tokenDoc?.actor;
-        if (!actor) return;
-        // Only relevant for unlinked (synthetic) actors; linked actors share base data
-        if (!actor.isToken && tokenDoc?.actorLink) return;
-
-        // Try Token Loot API first if available
-        const tokenLootAPI = game.modules.get('token-loot')?.api;
-        if (tokenLootAPI?.waitForGrants) {
-            try {
-                await tokenLootAPI.waitForGrants(tokenDoc);
-                return; // Token Loot handled the waiting
-            } catch (e) {
-                // Fall back to polling if Token Loot API fails
-                console.debug("BG3 Hotbar | Token Loot API failed, falling back to polling:", e);
-            }
-        }
-
-        let lastChangeTs = Date.now();
-        const isTargetActor = (a) => a?.id === actor.id;
-
-        const onCreate = (item) => { if (isTargetActor(item?.parent)) lastChangeTs = Date.now(); };
-        const onUpdate = (item) => { if (isTargetActor(item?.parent)) lastChangeTs = Date.now(); };
-        const onDelete = (item) => { if (isTargetActor(item?.parent)) lastChangeTs = Date.now(); };
-
-        Hooks.on('createItem', onCreate);
-        Hooks.on('updateItem', onUpdate);
-        Hooks.on('deleteItem', onDelete);
-
-        const start = Date.now();
-        try {
-            // Idle-window polling: resolve once no item events for idleMs
-            // or when timeout elapses.
-            while (Date.now() - start < timeoutMs) {
-                if (Date.now() - lastChangeTs >= idleMs) break;
-                await new Promise(r => setTimeout(r, pollMs));
-            }
-        } finally {
-            Hooks.off('createItem', onCreate);
-            Hooks.off('updateItem', onUpdate);
-            Hooks.off('deleteItem', onDelete);
-        }
+        // Automatic token population is disabled. The projection is derived
+        // from Actor.items when the token is selected.
     }
 
     async _onControlToken(token, controlled) {
@@ -184,7 +230,7 @@ export class BG3Hotbar extends Application {
             return;
         }
         if (!this.manager) return;
-        
+
         if(this.generateTimeout) {
             clearTimeout(this.generateTimeout);
             this.generateTimeout = null;
@@ -198,52 +244,26 @@ export class BG3Hotbar extends Application {
             if (!controlled || !canvas.tokens.controlled.length || canvas.tokens.controlled.length > 1) return;
 
             if(game.settings.get(BG3CONFIG.MODULE_NAME, 'uiEnabled')) await this.generate(token);
-        })
+        });
     }
 
     async _onUpdateToken(token, changes, options, userId) {
-        if (!this.manager || game.user.id !== userId) return;
-        // If token was switched from linked to unlinked, reset stored data and repopulate
-        if (changes?.actorLink === false) {
-            try {
-                console.log("BG3 Hotbar | Detected link->unlink. Resetting and autopopulating hotbar for token:", token.name);
-                await this.manager.cleanupTokenData(token.id);
-                await AutoPopulateCreateToken.populateUnlinkedToken(token, true);
-                if (token.id === this.manager.currentTokenId) {
-                    await this.generate(token);
-                }
-                console.log("BG3 Hotbar | Completed reset and autopopulate for unlinked token:", token.name);
-                return;
-            } catch (e) {
-                console.error("BG3 Hotbar | Error resetting hotbar for unlinked token:", e);
-            }
-        }
-        // If this is our current token and other actor-related data changed
-        if (token.id === this.manager.currentTokenId && (changes.actorId || changes.actorData || changes.actorLink)) {
-            this.refresh();
+        if (!this.manager) return;
+        if (token.id !== this.manager.currentTokenId) return;
+
+        // Only identity changes require a fresh projection. Token movement and
+        // other cosmetic token updates must not recalculate the layout.
+        if (changes?.actorId || changes?.actorData || changes?.actorLink !== undefined) {
+            await this.generate(token);
         }
     }
 
     async _onDeleteToken(tokenData, scene) {
         if (!this.manager) return;
-
-        // const token = canvas.tokens.get(tokenData._id);
-        const isPlayerCharacter = tokenData?.actor?.hasPlayerOwner;
         const isCurrentToken = tokenData._id === this.manager.currentTokenId;
-        const isLocked = ControlsManager.isSettingLocked('deselect');
-
-        // Only clean up data if:
-        // 1. It's an unlinked token, OR
-        // 2. It's the current token AND either:
-        //    - It's not a player character, OR
-        //    - It's not locked
-        if (!tokenData?.actorLink || (isCurrentToken && (!isPlayerCharacter || !isLocked))) {
-            await ui.BG3HOTBAR.manager.cleanupTokenData(tokenData._id);
-        }
-
-        // Handle UI cleanup based on token type and current status
         if (isCurrentToken) {
-            // Only clear currentTokenId if it's not a locked player character
+            const isPlayerCharacter = tokenData?.actor?.hasPlayerOwner;
+            const isLocked = ControlsManager.isSettingLocked('deselect');
             if (!isPlayerCharacter || !isLocked) {
                 await this.generate(null);
             }
@@ -251,92 +271,25 @@ export class BG3Hotbar extends Application {
     }
 
     async _onCreateActor(actor, options, userId) {
-        if (!this.manager || game.user.id !== userId) return;
-        
-        // Check if this actor has hotbar data (indicating it might be duplicated)
-        const containersData = actor.getFlag(BG3CONFIG.MODULE_NAME, BG3CONFIG.CONTAINERS_NAME);
-        if (!containersData) return;
-        
-        // Add a small delay to ensure the actor and its items are fully created
-        setTimeout(async () => {
-            try {
-                console.log(`BG3 Hotbar | Checking duplicated actor "${actor.name}" for UUID fixes`);
-                
-                // Fix UUIDs in the duplicated actor's hotbar data
-                const fixedContainers = await this._fixDuplicatedActorUUIDs(actor, containersData);
-                
-                if (fixedContainers) {
-                    // Update the actor's flag with the fixed UUIDs
-                    await actor.setFlag(BG3CONFIG.MODULE_NAME, BG3CONFIG.CONTAINERS_NAME, fixedContainers);
-                    console.log(`BG3 Hotbar | Fixed UUIDs for duplicated actor "${actor.name}"`);
-                }
-            } catch (error) {
-                console.error(`BG3 Hotbar | Error fixing UUIDs for duplicated actor "${actor.name}":`, error);
-            }
-        }, 100);
+        // No duplicated-actor flag rewriting: legacy config is read-only and
+        // display never persists UUID fixes.
     }
 
     async _onUpdateActor(actor, changes, options, userId) {
         if(!this.manager) return;
-        
-        if(changes?.flags?.[BG3CONFIG.MODULE_NAME] && game.user.id !== userId) return this.manager.socketUpdateData(actor, changes);
-        
-        // Detect prototype token link->unlink toggles (v13): apply reset+autopopulate to placed tokens for this actor
+
+        // Actor identity is the only full-render trigger; resource updates are
+        // routed to the specific component and never derive the layout.
         if (changes?.prototypeToken?.actorLink === false) {
-            try {
-                console.log(`BG3 Hotbar | Prototype token link disabled for actor "${actor.name}". Resetting any unlinked placed tokens for this actor.`);
-                const affected = canvas.tokens.placeables.filter(t => t.actor?.id === actor.id && t.actorLink === false);
-                for (const token of affected) {
-                    await this.manager.cleanupTokenData(token.id);
-                    await AutoPopulateCreateToken.populateUnlinkedToken(token, true);
-                    if (token.id === this.manager.currentTokenId) {
-                        await this.generate(token);
-                    }
-                }
-                console.log(`BG3 Hotbar | Processed ${affected.length} placed token(s) for actor "${actor.name}" after prototype unlink.`);
-            } catch (e) {
-                console.error("BG3 Hotbar | Error processing prototype unlink reset:", e);
+            const currentToken = this.manager.token;
+            if (currentToken && currentToken.actor?.id === actor.id) {
+                await this.generate(currentToken);
             }
+            return;
         }
 
-        // if (game.user.id !== userId) return;
-        
-        // Check if this update affects our current token
         if (actor?.id !== this.manager.actor?.id) return;
-        
-        // Update UI components
-        if (this.element?.[0]) {
-            // Update portrait card for any actor changes
-            if (this.components.portrait) {
-                // changes.system?.attributes?.hp?.value !== undefined
-                await this.components.portrait._renderInner();
-            }
-            
-            // Update filter container for spell slot changes
-            if (changes.system?.spells && this.components.container.components.filterContainer) {
-                await this.components.container.components.filterContainer.render();
-            }
-            
-            // Update passives container if items changed
-            if (changes.items && this.components.container.components.passiveContainer) {
-                await this.components.container.components.passiveContainer.render();
-            }
-
-            // Update portrait extra infos if flags/system changed (e.g., custom flags or uses)
-            if ((changes.flags || changes.system) && this.components.portrait) {
-                await this.components.portrait._renderInner();
-            }
-            
-            // Update active container if items changed
-            // if (this.components.container.components.activeContainer) {
-            //     await this.components.container.components.activeContainer.render();
-            // }
-            
-            // Let ItemUpdateManager handle item changes
-            if (changes.items || changes.system?.spells) {
-                await this.itemUpdateManager.cleanupInvalidItems(actor);
-            }
-        }
+        await this.controller.onActorUpdate(actor, changes);
     }
 
     async _onUpdateActive(effect) {
@@ -354,11 +307,12 @@ export class BG3Hotbar extends Application {
     _onUpdateCombat(combat, updates) {
         this.combat.forEach(e => e.setComponentsVisibility());
         if (combat === true || (updates && ("round" in updates || "turn" in updates))) this.hide();
+        // Turn/round changes never recalculate layout or rebuild cells.
         if (updates && updates.round === 1 && updates.turn === 0) this._onStartCombat(combat);
     }
 
     async _onStartCombat(combat) {
-        this.generate(canvas.tokens.controlled[0]);
+        this.combat.forEach(e => e.setComponentsVisibility());
         this.hide();
     }
 
@@ -516,10 +470,6 @@ export class BG3Hotbar extends Application {
         } else if(collapseMacrobar === 'full' && document.querySelector("#hotbar").style.display != 'none') document.querySelector("#hotbar").style.display = 'none';
     }
 
-    _autoPopulateToken(token) {
-        return AutoPopulateCreateToken.populateUnlinkedToken(token.document ?? token, true);
-    }
-
     async _applyTheme() {
         const theme = game.settings.get(BG3CONFIG.MODULE_NAME, 'themeOption'),
             currentTheme = document.head.querySelector('[custom-theme]'),
@@ -589,81 +539,57 @@ export class BG3Hotbar extends Application {
         });
     }
 
-    /**
-     * Fix UUIDs in duplicated actor's hotbar data to point to the new actor's items
-     * @param {Actor} newActor - The newly created/duplicated actor
-     * @param {Object} containersData - The hotbar containers data
-     * @returns {Object|null} - Fixed containers data or null if no changes needed
-     */
-    async _fixDuplicatedActorUUIDs(newActor, containersData) {
-        let hasChanges = false;
-        const fixedContainers = foundry.utils.deepClone(containersData);
-        
-        // Helper function to fix UUIDs in a container
-        const fixContainerUUIDs = async (container) => {
-            if (!container?.items) return;
-            
-            for (const [slotKey, item] of Object.entries(container.items)) {
-                if (!item?.uuid) continue;
-                
-                // Check if this UUID points to an item from a different actor
-                const uuidParts = item.uuid.split('.');
-                const actorIndex = uuidParts.indexOf('Actor');
-                
-                if (actorIndex !== -1 && uuidParts[actorIndex + 1] !== newActor.id) {
-                    // This UUID points to a different actor - try to find the equivalent item in the new actor
-                    const originalItemId = uuidParts[uuidParts.length - 1];
-                    const newItem = newActor.items.get(originalItemId);
-                    
-                    if (newItem) {
-                        // Update the UUID to point to the new actor's item
-                        item.uuid = newItem.uuid;
-                        hasChanges = true;
-                        console.log(`BG3 Hotbar | Fixed UUID: ${originalItemId} -> ${newItem.uuid}`);
-                    } else {
-                        // Item doesn't exist in new actor, remove it from hotbar
-                        delete container.items[slotKey];
-                        hasChanges = true;
-                        console.log(`BG3 Hotbar | Removed missing item: ${originalItemId}`);
-                    }
-                }
-            }
-        };
-        
-        // Fix UUIDs in all container types
-        if (fixedContainers.hotbar) {
-            for (const container of fixedContainers.hotbar) {
-                await fixContainerUUIDs(container);
-            }
-        }
-        
-        if (fixedContainers.weapon) {
-            for (const container of fixedContainers.weapon) {
-                await fixContainerUUIDs(container);
-            }
-        }
-        
-        if (fixedContainers.combat) {
-            for (const container of fixedContainers.combat) {
-                await fixContainerUUIDs(container);
-            }
-        }
-        
-        return hasChanges ? fixedContainers : null;
+    _identityForToken(token) {
+        const actor = token?.actor;
+        if (!actor) return null;
+        const scope = actor.isToken ? (actor.token?.id ?? token?.id ?? 'token') : 'linked';
+        return `${actor.uuid}|${scope}`;
     }
 
     async generate(token) {
         if (!this.manager) return;
+
         if(!token) {
             this.manager.currentTokenId = null;
             if(!this.manager.canGMHotbar()) {
                 await this.close();
+                this._renderedIdentity = null;
                 if(game.settings.get(BG3CONFIG.MODULE_NAME, 'collapseFoundryMacrobar') === 'select') this._applyMacrobarCollapseSetting();
                 return;
             }
-        } else this.manager.currentTokenId = token.id;
-        await this.manager._loadTokenData();
-        this.render(true);
+            const identity = 'gm';
+            if (this.rendered && this._renderedIdentity === identity) {
+                await this.manager._loadGMData();
+                await this._syncProjection(null, { reason: 'gm-reactivate' });
+                return;
+            }
+            await this.manager._loadGMData();
+            this._renderedIdentity = identity;
+            this.controller.diagnostics.fullRender('gm');
+            this.render(true);
+            return;
+        }
+
+        const actor = token.actor;
+        if (!actor) return;
+        this.manager.currentTokenId = token.id;
+
+        const identity = this._identityForToken(token);
+        if (this.rendered && this._renderedIdentity === identity) {
+            // Same actor/token: incremental refresh, never a full render.
+            await this.controller.reactivate(actor, {
+                reason: 'reactivate',
+                baseSpec: this.manager.getBaseSpec(),
+            });
+            return;
+        }
+
+        // First control of this actor identity: one full generate.
+        await this.controller.initial(actor, {
+            reason: 'initial',
+            baseSpec: this.manager.getBaseSpec(),
+        });
+        this._renderedIdentity = identity;
     }
 
     async _render(force=false, options={}) {
@@ -696,7 +622,7 @@ export class BG3Hotbar extends Application {
         document.body.dataset.showMaterials = game.settings.get(BG3CONFIG.MODULE_NAME, 'showMaterialDescription');
         ControlsManager.updateUIDataset(html);
 
-        if(this.manager.currentTokenId) {
+        if(this.manager.currentTokenId && this.manager.actor) {
             this.components = {
                 portrait: new PortraitContainer(),
                 weapon: new WeaponContainer({weapon: this.manager.containers.weapon, combat: this.manager.containers.combat}),
@@ -725,6 +651,7 @@ export class BG3Hotbar extends Application {
             if (component && !Array.isArray(component)) html.appendChild(component.element);
         });
         this.components.container._parent = this;
+        this.combat = [];
         this.combat.push(this.components.restTurn);
 
         const promises = [];
@@ -738,6 +665,14 @@ export class BG3Hotbar extends Application {
     }
 
     refresh() {
-        if (this.rendered) this.render(true);
+        if (!this.rendered) return;
+        if (this.manager.actor) {
+            return this.controller.reactivate(this.manager.actor, {
+                reason: 'refresh',
+                baseSpec: this.manager.getBaseSpec(),
+            });
+        }
+        if (this.manager.currentTokenId) return this.generate(this.manager.token);
+        return this.generate(null);
     }
 }
