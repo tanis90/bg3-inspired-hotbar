@@ -14,7 +14,7 @@ import { BG3TooltipManager } from './managers/TooltipManager.js';
 import { AdvContainer } from './components/containers/AdvContainer.js';
 import { createLayoutApi } from './layout/index.js';
 import { HudController } from './ui/hud-controller.js';
-import { isSameRenderedActor } from './ui/actor-identity.js';
+import { isSameRenderedActor, isSyntheticActor, resolveRenderedUpdateActor } from './ui/actor-identity.js';
 
 export class BG3Hotbar extends Application {
     constructor() {
@@ -158,6 +158,10 @@ export class BG3Hotbar extends Application {
             }
         }
 
+        // Apply filter marks only after both hotbar and weapon grids have
+        // their final cells for this transaction.
+        this.components?.container?.components?.filterContainer?.updateCellFilterState?.();
+
         if (reason !== 'uses' && reason !== 'cosmetic') {
             await this.components?.container?.components?.passiveContainer?.render?.();
             await this.components?.container?.components?.filterContainer?.updateExtendedFilter?.();
@@ -175,8 +179,17 @@ export class BG3Hotbar extends Application {
         if (set.has('spells')) {
             await this.components?.container?.components?.filterContainer?.render?.();
         }
-        if (set.has('resources')) {
+        if (set.has('resources') || set.has('uses')) {
             await this.components?.container?.components?.filterContainer?.updateExtendedFilter?.();
+        }
+        if (set.has('uses')) {
+            // Remote item-use patches only carry an array index, not a UUID.
+            // Refresh badges in place; never derive or rebuild cells.
+            for (const grid of this._allGrids()) {
+                for (const cell of grid?.cells?.values?.() ?? []) {
+                    await cell.refreshUses?.();
+                }
+            }
         }
         if (set.has('activeEffects')) {
             await this.components?.container?.components?.activeContainer?.render?.();
@@ -278,14 +291,18 @@ export class BG3Hotbar extends Application {
         // routed to the specific component and never derive the layout.
         if (changes?.prototypeToken?.actorLink === false) {
             const currentToken = this.manager.token;
-            if (isSameRenderedActor(this.manager.actor, actor) && currentToken) {
+            const rendered = this.manager.actor;
+            if (rendered && !isSyntheticActor(rendered) && isSameRenderedActor(rendered, actor) && currentToken) {
                 await this.generate(currentToken);
             }
             return;
         }
 
-        if (!isSameRenderedActor(this.manager.actor, actor)) return;
-        await this.controller.onActorUpdate(actor, changes);
+        // Base updates can drive an unlinked token HUD (live base+delta merge),
+        // but the projection target is always the currently rendered actor.
+        const target = resolveRenderedUpdateActor(this.manager.actor, actor);
+        if (!target) return;
+        await this.controller.onActorUpdate(target, changes, { sourceActor: actor });
     }
 
     async _onUpdateActive(effect) {
@@ -656,6 +673,7 @@ export class BG3Hotbar extends Application {
         });
 
         await Promise.all(promises);
+        this.components.container.components.filterContainer?.updateCellFilterState?.();
         
         return element;
     }

@@ -8,6 +8,7 @@ import { HudDiagnostics } from "./diagnostics.js";
 import { ItemEventBatcher } from "./event-batch.js";
 import { projectEffective } from "./layout-projection.js";
 import { classifyActorChanges, classifyItemEvents } from "./item-changes.js";
+import { isSameActorIdentity } from "./actor-identity.js";
 
 function call(host, name, ...args) {
     const fn = host?.[name];
@@ -97,26 +98,27 @@ export class HudController {
         return this.batcher.flushNow();
     }
 
-    async onActorUpdate(actor, changes) {
+    async onActorUpdate(actor, changes, { sourceActor = null } = {}) {
         const decision = classifyActorChanges(changes);
 
         if (decision.layoutChanged) {
             // Our own layout.apply already synced after the write; ignore the
             // echo hook while it is in flight.
-            if (this._applying) return decision;
-            await this.syncLayout(actor, "layout-flag", {
-                baseSpec: this.host?.getBaseSpec?.(),
-            });
-            return decision;
+            if (!this._applying) {
+                await this.syncLayout(actor, "layout-flag", {
+                    baseSpec: this.host?.getBaseSpec?.(),
+                });
+            }
+        } else if (decision.itemSummary) {
+            // Remote embedded Item CRUD arrives as an updateActor patch, not as
+            // createItem/updateItem hooks. Queue it into the same item-event
+            // transaction so one burst produces one derive.
+            this.queueItemEvent({ kind: "actorItems", actor, sourceActor: sourceActor ?? actor });
         }
 
         if (decision.resources.length > 0) {
             this.diagnostics.resourceRefresh(decision.resources.join(","));
             call(this.host, "refreshResources", decision.resources);
-        }
-
-        if (decision.itemSummary) {
-            this.queueItemEvent({ kind: "actorItems", actor });
         }
 
         return decision;
@@ -131,26 +133,45 @@ export class HudController {
 
         this.diagnostics.itemBatch(relevant.length, "item-events");
         const decision = classifyItemEvents(relevant);
+        const targetActor = call(this.host, "getActor") ?? relevant.find((e) => e?.actor)?.actor ?? null;
+        // A base-item event on an unlinked token carries base UUIDs; the
+        // synthetic actor's item UUIDs differ. Re-derive from manager.actor
+        // instead of trying to patch a non-existent UUID.
+        const baseSourced = !!targetActor && relevant.some((event) => {
+            const source = event?.sourceActor ?? event?.actor;
+            return source && !isSameActorIdentity(source, targetActor);
+        });
 
-        if (decision.mode === "uses") {
+        if (decision.mode === "uses" && !baseSourced) {
             this.diagnostics.resourceRefresh("uses");
             await call(this.host, "patchUses", decision.uuids);
             return decision;
         }
-        if (decision.mode === "cosmetic") {
+        if (decision.mode === "cosmetic" && !baseSourced) {
             await call(this.host, "patchCells", decision.uuids);
             return decision;
         }
-        if (decision.mode === "structural") {
-            const actor = call(this.host, "getActor") ?? relevant.find((e) => e?.actor)?.actor ?? null;
-            if (actor) {
-                await this.syncLayout(actor, "item-events", {
+        if (decision.mode === "structural" || baseSourced) {
+            const liveActor = () => call(this.host, "getActor") ?? targetActor;
+            if (targetActor) {
+                const reason = baseSourced ? "item-events-base-merge" : "item-events";
+                await this.syncLayout(liveActor(), reason, {
                     baseSpec: this.host?.getBaseSpec?.(),
-                    changedUuids: decision.uuids,
+                    changedUuids: baseSourced ? [] : decision.uuids,
                 });
+                if (baseSourced) {
+                    // The base Item hook can be observed before the synthetic
+                    // actor cache is rebuilt from base+delta. Re-resolve
+                    // manager.actor and re-read once the merge settles.
+                    await new Promise((resolve) => setTimeout(resolve, 50));
+                    await this.syncLayout(liveActor(), `${reason}-settle`, {
+                        baseSpec: this.host?.getBaseSpec?.(),
+                        changedUuids: [],
+                    });
+                }
             }
         }
-        return decision;
+        return { ...decision, baseSourced };
     }
 
     /**

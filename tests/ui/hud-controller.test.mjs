@@ -208,3 +208,134 @@ test("dryRun never syncs UI or writes", async () => {
     assert.equal(layout.calls.apply, 1);
     assert.equal(host.calls.syncProjection, 0);
 });
+
+test("remote hudLayout JSON Patch triggers read + keyed sync", async () => {
+    const layout = fakeLayout();
+    const host = fakeHost();
+    const controller = new HudController({ layout, host });
+    await controller.initial({ uuid: "Actor.test" }, { baseSpec });
+
+    const before = controller.counters;
+    const decision = await controller.onActorUpdate({ uuid: "Actor.test" }, [
+        { op: "add", path: "/foundry/flags/bg3-inspired-hotbar/hudLayout/placements/0/uuid", value: "Actor.test.Item.a" },
+    ]);
+
+    assert.equal(decision.layoutChanged, true);
+    assert.equal(controller.counters.deriveCount, before.deriveCount + 1);
+    assert.equal(host.calls.syncProjection, 1);
+    assert.equal(host.calls.fullRender, 1);
+});
+
+test("remote Item grant updateActor patch derives once without createItem", async () => {
+    const layout = fakeLayout();
+    const host = fakeHost();
+    const controller = new HudController({ layout, host });
+    await controller.initial({ uuid: "Actor.test" }, { baseSpec });
+
+    const before = controller.counters;
+    const decision = await controller.onActorUpdate({ uuid: "Actor.test" }, [
+        { op: "add", path: "/foundry/items/-", value: { _id: "granted", type: "feat" } },
+    ]);
+    assert.equal(decision.itemSummary, true);
+
+    await controller.flushItemEvents();
+    assert.equal(controller.counters.deriveCount, before.deriveCount + 1);
+    assert.equal(host.calls.syncProjection, 1);
+    assert.equal(host.calls.fullRender, 1);
+});
+
+test("remote HP JSON Patch only refreshes resources", async () => {
+    const layout = fakeLayout();
+    const host = fakeHost();
+    const controller = new HudController({ layout, host });
+    await controller.initial({ uuid: "Actor.test" }, { baseSpec });
+
+    const before = controller.counters;
+    const decision = await controller.onActorUpdate({ uuid: "Actor.test" }, [
+        { op: "replace", path: "/foundry/system/attributes/hp/value", value: 3 },
+    ]);
+
+    assert.equal(decision.layoutChanged, false);
+    assert.equal(decision.itemSummary, false);
+    assert.deepEqual(host.calls.refreshResources, [["hp"]]);
+    assert.equal(controller.counters.deriveCount, before.deriveCount);
+    assert.equal(host.calls.syncProjection, 0);
+});
+
+test("a batch layout+item patch derives once and does not double-queue", async () => {
+    const layout = fakeLayout();
+    const host = fakeHost();
+    const controller = new HudController({ layout, host });
+    await controller.initial({ uuid: "Actor.test" }, { baseSpec });
+
+    const before = controller.counters;
+    const decision = await controller.onActorUpdate({ uuid: "Actor.test" }, [
+        { op: "add", path: "/foundry/flags/bg3-inspired-hotbar/hudLayout/placements/0/slot", value: "0-0" },
+        { op: "add", path: "/foundry/items/-", value: { _id: "granted", type: "feat" } },
+    ]);
+    assert.equal(decision.layoutChanged, true);
+    assert.equal(decision.itemSummary, true);
+    assert.equal(controller.counters.deriveCount, before.deriveCount + 1);
+    assert.equal(host.calls.syncProjection, 1);
+
+    await controller.flushItemEvents();
+    assert.equal(controller.counters.deriveCount, before.deriveCount + 1);
+});
+
+test("base item event drives a rendered synthetic HUD using the synthetic actor", async () => {
+    const synthetic = {
+        id: "actor-1",
+        uuid: "Scene.scene-1.Token.token-1.Actor.actor-1",
+        isToken: true,
+        token: { id: "token-1", actorId: "actor-1" },
+    };
+    const base = { id: "actor-1", uuid: "Actor.actor-1", isToken: false };
+    const layout = fakeLayout();
+    const host = fakeHost();
+    host.getActor = () => synthetic;
+    const controller = new HudController({ layout, host });
+    await controller.initial(synthetic, { baseSpec });
+    const before = controller.counters;
+
+    await controller.handleItemEvents([{
+        kind: "update",
+        actor: base,
+        item: { uuid: "Actor.actor-1.Item.base-only" },
+        changes: { system: { uses: { value: 2 } } },
+    }]);
+
+    // Base UUID cannot patch the synthetic cell; warm + authoritative reads
+    // derive from manager.actor, then keyed sync the synthetic view.
+    assert.equal(controller.counters.deriveCount, before.deriveCount + 2);
+    assert.equal(host.calls.patchUses, 0);
+    assert.equal(host.calls.syncProjection, 2);
+    assert.equal(host.calls.fullRender, 1);
+    assert.equal(controller.lastRead.actorUuid, synthetic.uuid);
+});
+
+test("base updateActor item patch targeting synthetic re-resolves manager.actor", async () => {
+    const synthetic = {
+        id: "actor-1",
+        uuid: "Scene.scene-1.Token.token-1.Actor.actor-1",
+        isToken: true,
+        token: { id: "token-1", actorId: "actor-1" },
+    };
+    const base = { id: "actor-1", uuid: "Actor.actor-1", isToken: false };
+    const layout = fakeLayout();
+    const host = fakeHost();
+    host.getActor = () => synthetic;
+    const controller = new HudController({ layout, host });
+    await controller.initial(synthetic, { baseSpec });
+    const before = controller.counters;
+
+    await controller.onActorUpdate(synthetic, [
+        { op: "add", path: "/foundry/items/-", value: { _id: "granted", type: "feat" } },
+    ], { sourceActor: base });
+    await controller.flushItemEvents();
+    await new Promise((resolve) => setTimeout(resolve, 120));
+
+    assert.equal(controller.counters.deriveCount, before.deriveCount + 2);
+    assert.equal(host.calls.syncProjection, 2);
+    assert.equal(host.calls.fullRender, 1);
+    assert.equal(controller.lastRead.actorUuid, synthetic.uuid);
+});

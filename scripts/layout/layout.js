@@ -152,17 +152,18 @@ export function parseLayout(raw, code = "INVALID_LAYOUT") {
   return canonicalLayout({ v: LAYOUT_VERSION, placements, hidden, activeSet });
 }
 
-function assertOwnedUuid(uuid, itemByUuid, code, label) {
+function assertOwnedUuid(uuid, itemByUuid, code, label, resolveUuid = null) {
   if (typeof uuid !== "string" || !isSafeUuid(uuid)) {
     throw layoutError(code, `${label} is not a safe UUID`);
   }
-  if (!itemByUuid.has(uuid)) {
-    throw layoutError(code, `${label} does not belong to this Actor`, { uuid });
+  const resolved = resolveUuid ? resolveUuid(uuid) : uuid;
+  if (!itemByUuid.has(resolved)) {
+    throw layoutError(code, `${label} does not belong to this Actor`, { uuid, resolvedUuid: resolved });
   }
-  return uuid;
+  return resolved;
 }
 
-export function validateOperation(raw, itemByUuid, label = "operation", code = "INVALID_OPERATION") {
+export function validateOperation(raw, itemByUuid, label = "operation", code = "INVALID_OPERATION", resolveUuid = null) {
   assertPlainJson(raw, label, code);
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
     throw layoutError(code, `${label} must be an object`);
@@ -174,7 +175,7 @@ export function validateOperation(raw, itemByUuid, label = "operation", code = "
 
   if (op === "move") {
     assertExactKeys(raw, MOVE_KEYS, label, code);
-    const uuid = assertOwnedUuid(raw.uuid, itemByUuid, code, `${label}.uuid`);
+    const uuid = assertOwnedUuid(raw.uuid, itemByUuid, code, `${label}.uuid`, resolveUuid);
     containerConfig(raw.container, code);
     if (!Number.isInteger(raw.index) || raw.index < 0 || raw.index >= CONTAINERS[raw.container].count) {
       throw layoutError(code, `${label}.index is outside ${raw.container}`);
@@ -185,7 +186,7 @@ export function validateOperation(raw, itemByUuid, label = "operation", code = "
 
   if (op === "hide" || op === "unhide") {
     assertExactKeys(raw, UUID_OP_KEYS, label, code);
-    const uuid = assertOwnedUuid(raw.uuid, itemByUuid, code, `${label}.uuid`);
+    const uuid = assertOwnedUuid(raw.uuid, itemByUuid, code, `${label}.uuid`, resolveUuid);
     return { op, uuid };
   }
 
@@ -205,14 +206,17 @@ export function validateOperation(raw, itemByUuid, label = "operation", code = "
   throw layoutError(code, `${label}.op ${op} is not allowed`, { op });
 }
 
-export function validateOperations(operations, itemByUuid, code = "INVALID_OPERATION") {
+export function validateOperations(operations, itemByUuid, code = "INVALID_OPERATION", options = {}) {
   if (!Array.isArray(operations) || operations.length === 0) {
     throw layoutError(code, "operations must be a non-empty array");
   }
   if (operations.length > MAX_OPERATIONS) {
     throw layoutError(code, `operations exceeds ${MAX_OPERATIONS} entries`);
   }
-  const normalized = operations.map((operation, index) => validateOperation(operation, itemByUuid, `operations[${index}]`, code));
+  const resolveUuid = options.resolveUuid ?? null;
+  const normalized = operations.map((operation, index) => (
+    validateOperation(operation, itemByUuid, `operations[${index}]`, code, resolveUuid)
+  ));
   const hasReset = normalized.some((operation) => operation.op === "reset");
   if (hasReset && normalized.length !== 1) {
     throw layoutError(code, "reset must be the only operation");

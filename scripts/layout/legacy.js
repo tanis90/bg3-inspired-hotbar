@@ -54,6 +54,7 @@ function convertGridContainer({
   container,
   arrayIndex,
   itemByUuid,
+  uuidResolver,
   placements,
   seenUuids,
   seenCells,
@@ -110,19 +111,45 @@ function convertGridContainer({
       ));
       continue;
     }
-    if (!itemByUuid.has(uuid)) {
+    const resolved = uuidResolver
+      ? uuidResolver.resolve(uuid)
+      : { uuid, kind: "synthetic" };
+    const normalizedUuid = resolved.kind === "synthetic" || resolved.kind === "base-alias"
+      ? resolved.uuid
+      : uuid;
+    const owned = itemByUuid.has(normalizedUuid);
+    const scoped = uuidResolver ? uuidResolver.isScopedToActor(normalizedUuid) : owned;
+    if (!owned && !scoped) {
       diagnostics.push(diagnostic(
         "LEGACY_REFERENCE_NOT_OWNED",
         "Legacy entry references an Item that does not belong to the current Actor",
-        { container: type, index, slot: safeSlotLabel(slot), uuid }
+        {
+          container: type,
+          index,
+          slot: safeSlotLabel(slot),
+          uuid,
+          resolvedUuid: normalizedUuid !== uuid ? normalizedUuid : undefined
+        }
       ));
       continue;
     }
-    if (seenUuids.has(uuid)) {
+    if (!owned && scoped) {
+      diagnostics.push(diagnostic(
+        "LEGACY_REFERENCE_STALE",
+        "Legacy entry resolves to a temporarily missing Actor Item and is preserved",
+        {
+          container: type,
+          index,
+          slot: safeSlotLabel(slot),
+          uuid: normalizedUuid
+        }
+      ));
+    }
+    if (seenUuids.has(normalizedUuid)) {
       diagnostics.push(diagnostic(
         "LEGACY_REFERENCE_DUPLICATE",
         "Legacy layout references the same Item UUID more than once",
-        { container: type, index, slot: safeSlotLabel(slot), uuid }
+        { container: type, index, slot: safeSlotLabel(slot), uuid: normalizedUuid }
       ));
       continue;
     }
@@ -131,14 +158,14 @@ function convertGridContainer({
       diagnostics.push(diagnostic(
         "LEGACY_REFERENCE_DUPLICATE",
         "Legacy layout targets the same container slot more than once",
-        { container: type, index, slot: safeSlotLabel(slot), uuid }
+        { container: type, index, slot: safeSlotLabel(slot), uuid: normalizedUuid }
       ));
       continue;
     }
 
-    seenUuids.add(uuid);
+    seenUuids.add(normalizedUuid);
     seenCells.add(cell);
-    placements.push({ uuid, container: type, index, slot });
+    placements.push({ uuid: normalizedUuid, container: type, index, slot });
   }
 }
 
@@ -190,7 +217,7 @@ function diagnoseCombat(config, itemByUuid, diagnostics) {
   });
 }
 
-export function convertLegacyContainersConfig(raw, itemByUuid, legacyActiveSet = 0) {
+export function convertLegacyContainersConfig(raw, itemByUuid, legacyActiveSet = 0, uuidResolver = null) {
   if (raw == null) {
     return { present: false, layout: null, diagnostics: [] };
   }
@@ -228,6 +255,7 @@ export function convertLegacyContainersConfig(raw, itemByUuid, legacyActiveSet =
         container,
         arrayIndex,
         itemByUuid,
+        uuidResolver,
         placements,
         seenUuids,
         seenCells,

@@ -18,6 +18,7 @@ import {
   convertLegacyContainersConfig,
   readLegacyContainersConfig
 } from "./legacy.js";
+import { createUuidResolver, normalizeLayoutForActor } from "./identity.js";
 import { buildEffective, filterOwnedLayout } from "./project.js";
 import { selectRules } from "./rules.js";
 import { buildReadState, readStateMatches } from "./read-state.js";
@@ -40,15 +41,21 @@ function prepareActor(actor) {
   const rules = selectRules(actor);
   const items = normalized.items.map((item) => classifyItem(item, rules));
   const itemByUuid = new Map(items.map((item) => [item.uuid, item]));
+  const uuidResolver = createUuidResolver(actor, items);
   const rawLayout = readLayoutFlag(actor);
   const parsed = layoutForRead(rawLayout);
   const hasHudLayout = rawLayout != null;
-  const persistedLayout = parsed.layout;
+  const normalizedStored = parsed.layout
+    ? normalizeLayoutForActor(parsed.layout, uuidResolver)
+    : { layout: null, diagnostics: [] };
+  const persistedLayout = normalizedStored.layout;
+  const signatureLayout = parsed.layout ? persistedLayout : rawLayout;
   const legacyActiveSet = readLegacyActiveSet(actor);
   const legacy = convertLegacyContainersConfig(
     readLegacyContainersConfig(actor),
     itemByUuid,
-    legacyActiveSet
+    legacyActiveSet,
+    uuidResolver
   );
   const activeLayout = hasHudLayout ? persistedLayout : legacy.layout;
   const layoutSource = hasHudLayout
@@ -62,6 +69,7 @@ function prepareActor(actor) {
   const baseDiagnostics = [
     ...normalized.diagnostics,
     ...parsed.diagnostics,
+    ...normalizedStored.diagnostics,
     ...(hasHudLayout ? [] : legacy.diagnostics)
   ];
 
@@ -72,7 +80,9 @@ function prepareActor(actor) {
     rules,
     items,
     itemByUuid,
+    uuidResolver,
     rawLayout,
+    signatureLayout,
     persistedLayout,
     legacyPresent: legacy.present,
     legacyLayout: legacy.layout,
@@ -134,7 +144,7 @@ function buildReadResult(prepared, overrides = {}) {
     : prepared.persistedLayout;
   const rawLayout = "rawLayout" in overrides
     ? overrides.rawLayout
-    : prepared.rawLayout;
+    : prepared.signatureLayout;
   const legacyLayout = "legacyLayout" in overrides
     ? overrides.legacyLayout
     : prepared.legacyLayout;
@@ -239,7 +249,12 @@ export function createLayoutApi() {
   async function apply(actor, operations, options = {}) {
     const opts = normalizeOptions(options);
     const prepared = prepareActor(actor);
-    const normalizedOperations = validateOperations(operations, prepared.itemByUuid);
+    const normalizedOperations = validateOperations(
+      operations,
+      prepared.itemByUuid,
+      "INVALID_OPERATION",
+      { resolveUuid: (uuid) => prepared.uuidResolver.resolveForOperation(uuid) }
+    );
     const beforeState = buildReadResult(prepared);
     assertExpectedReadState(opts.expectedReadState, beforeState.readState);
 
@@ -290,12 +305,47 @@ export function createLayoutApi() {
           throw layoutError("INVALID_ACTOR", "Actor cannot unset flags");
         }
         await actor.unsetFlag(MODULE_ID, LAYOUT_FLAG);
-        const readback = await read(actor);
-        if (readback.layout != null || readLayoutFlag(actor) != null) {
-          throw layoutError("READBACK_MISMATCH", "hudLayout still exists after reset", {
-            layout: readback.layout
+
+        // An unlinked synthetic Actor may still inherit a base hudLayout after
+        // its own delta is removed. Shadow that inherited fallback with a
+        // tombstone so reset still restores the automatic base projection.
+        if (readLayoutFlag(actor) != null) {
+          if (typeof actor.setFlag !== "function") {
+            throw layoutError("INVALID_ACTOR", "Actor cannot set flags");
+          }
+          const fallback = canonicalLayout({
+            v: LAYOUT_VERSION,
+            placements: [],
+            hidden: [],
+            activeSet: prepared.persistedLayout?.activeSet ?? prepared.legacyActiveSet
+          });
+          await actor.setFlag(MODULE_ID, LAYOUT_FLAG, fallback);
+          const fallbackReadback = await read(actor);
+          let fallbackLayout;
+          try {
+            fallbackLayout = parseLayout(readLayoutFlag(actor));
+          } catch (error) {
+            throw layoutError("READBACK_MISMATCH", "reset fallback tombstone is not a valid v1 layout", {
+              expected: fallback,
+              error: error.message
+            });
+          }
+          if (!deepEqual(fallbackLayout, fallback)) {
+            throw layoutError("READBACK_MISMATCH", "reset fallback tombstone readback did not match", {
+              expected: fallback,
+              actual: fallbackLayout
+            });
+          }
+          return resetResult(beforeState, prepared, fallbackReadback, {
+            changed: true,
+            dryRun: false,
+            written: true,
+            nextLayout: fallback,
+            tombstone: true
           });
         }
+
+        const readback = await read(actor);
         return resetResult(beforeState, prepared, readback, {
           changed: true,
           dryRun: false,

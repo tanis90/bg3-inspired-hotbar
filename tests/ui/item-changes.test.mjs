@@ -115,3 +115,108 @@ test("flattenChangedPaths handles dotted and nested update shapes", () => {
         ["system.equipped", "system.uses.value"]
     );
 });
+
+test("remote JSON Patch add for hudLayout is recognized", () => {
+    const decision = classifyActorChanges([
+        { op: "add", path: "/foundry/flags/bg3-inspired-hotbar/hudLayout/placements/0/uuid", value: "Actor.a.Item.x" },
+    ]);
+    assert.equal(decision.patch, true);
+    assert.equal(decision.layoutChanged, true);
+    assert.equal(decision.itemSummary, false);
+    assert.equal(decision.onlyResources, false);
+});
+
+test("remote JSON Patch remove for hudLayout is recognized", () => {
+    assert.equal(classifyActorChanges([
+        { op: "remove", path: "/foundry/flags/bg3-inspired-hotbar/hudLayout" },
+    ]).layoutChanged, true);
+});
+
+test("remote item add/replace and item collection patches require a derive", () => {
+    assert.equal(classifyActorChanges([
+        { op: "add", path: "/foundry/items/-", value: { _id: "new", type: "feat" } },
+    ]).itemSummary, true);
+
+    assert.equal(classifyActorChanges([
+        { op: "replace", path: "/foundry/items/3", value: { _id: "replaced", type: "feat" } },
+    ]).itemSummary, true);
+
+    assert.equal(classifyActorChanges([
+        { op: "add", path: "/foundry/items", value: [{ _id: "a" }, { _id: "b" }] },
+    ]).itemSummary, true);
+});
+
+test("remote item identifier/activities/equipment patches are structural", () => {
+    for (const path of [
+        "/foundry/items/2/system/identifier",
+        "/foundry/items/2/system/activities/add",
+        "/foundry/items/2/system/equipped",
+        "/foundry/items/2/system/prepared",
+    ]) {
+        assert.equal(classifyActorChanges([{ op: "replace", path, value: true }]).itemSummary, true, path);
+    }
+});
+
+test("remote item uses patch is a resource refresh, not a derive", () => {
+    const decision = classifyActorChanges([
+        { op: "replace", path: "/foundry/items/4/system/uses/value", value: 1 },
+    ]);
+    assert.equal(decision.itemSummary, false);
+    assert.equal(decision.layoutChanged, false);
+    assert.deepEqual(decision.resources, ["uses"]);
+    assert.equal(decision.onlyResources, true);
+});
+
+test("remote HP/spell patches stay resource-only", () => {
+    const hp = classifyActorChanges([
+        { op: "replace", path: "/foundry/system/attributes/hp/value", value: 7 },
+    ]);
+    assert.deepEqual(hp.resources, ["hp"]);
+    assert.equal(hp.itemSummary, false);
+    assert.equal(hp.layoutChanged, false);
+    assert.equal(hp.onlyResources, true);
+
+    const spells = classifyActorChanges([
+        { op: "replace", path: "/foundry/system/spells/spell1/value", value: 0 },
+    ]);
+    assert.deepEqual(spells.resources, ["spells"]);
+    assert.equal(spells.onlyResources, true);
+});
+
+test("a batch patch containing layout and items is one derive transaction", () => {
+    const decision = classifyActorChanges([
+        { op: "add", path: "/foundry/flags/bg3-inspired-hotbar/hudLayout/placements/0/slot", value: "0-0" },
+        { op: "add", path: "/foundry/items/-", value: { _id: "granted", type: "feat" } },
+    ]);
+    assert.equal(decision.layoutChanged, true);
+    assert.equal(decision.itemSummary, true);
+    assert.equal(decision.onlyResources, false);
+});
+
+test("patch.value is never treated as an actor snapshot", () => {
+    const decision = classifyActorChanges([
+        {
+            op: "replace",
+            path: "/foundry/system/details/level",
+            value: {
+                flags: { "bg3-inspired-hotbar": { hudLayout: { placements: [{ uuid: "Fake.Item" }] } } },
+                items: [{ _id: "fake" }],
+                system: { attributes: { hp: { value: 0 } } },
+            },
+        },
+    ]);
+    assert.equal(decision.layoutChanged, false);
+    assert.equal(decision.itemSummary, false);
+    assert.deepEqual(decision.resources, ["portrait"]);
+});
+
+test("JSON Pointer escaping is normalized", () => {
+    assert.deepEqual(
+        flattenChangedPaths([{ op: "add", path: "/foundry/flags/bg3~1x/info", value: "a" }]),
+        ["flags.bg3/x.info"]
+    );
+    assert.deepEqual(
+        flattenChangedPaths([{ op: "add", path: "/foundry/flags/bg3-inspired-hotbar/hudLayout/hidden/0", value: "a" }]),
+        ["flags.bg3-inspired-hotbar.hudLayout.hidden.0"]
+    );
+});

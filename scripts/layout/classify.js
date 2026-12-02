@@ -175,6 +175,11 @@ export function classifyItem(item, rules) {
     }
   }
 
+  if (item.itemType === "consumable" && item.quantity !== null && item.quantity <= 0) {
+    placeable = false;
+    uniquePush(reasons, "QUANTITY_DEPLETED");
+  }
+
   const sectionConfig = rules.sectionById[section];
   const baseContainer = placeable ? sectionConfig?.container ?? null : null;
   if (!ACTIONABLE.has(item.itemType) && !NON_ACTIONABLE.has(item.itemType)) {

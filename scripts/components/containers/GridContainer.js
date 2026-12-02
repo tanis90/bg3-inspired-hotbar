@@ -77,6 +77,10 @@ export class GridContainer extends BG3Component {
         this._itemsSnapshot = normalizeSlotMap(this.data?.items ?? {});
         this._renderedShape = this._gridShape();
 
+        // A full section re-render replaces cell elements; restore the current
+        // filter marks immediately for hotbar/weapon/popover grids.
+        ui.BG3HOTBAR?.components?.container?.components?.filterContainer?.updateCellFilterState?.();
+
         return this.element;
     }
 

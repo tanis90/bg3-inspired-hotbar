@@ -56,8 +56,51 @@ function isPlainObject(value) {
     return proto === Object.prototype || proto === null;
 }
 
+function unescapePointerToken(token) {
+    return String(token).replace(/~1/g, "/").replace(/~0/g, "~");
+}
+
+/**
+ * Normalize a JSON Patch path from the remote bridge (`/foundry/...`) to the
+ * same dotted path shape used by local Foundry `changes` objects.
+ */
+export function patchPathToPath(path) {
+    let raw = String(path ?? "");
+    if (raw === "/foundry") return "";
+    if (raw.startsWith("/foundry/")) raw = raw.slice("/foundry/".length);
+    else if (raw.startsWith("/")) raw = raw.slice(1);
+    return raw.split("/")
+        .filter(Boolean)
+        .map(unescapePointerToken)
+        .join(".");
+}
+
+function isPatchArray(value) {
+    return Array.isArray(value)
+        && value.length > 0
+        && value.every((entry) => entry && typeof entry === "object"
+            && typeof entry.op === "string" && typeof entry.path === "string");
+}
+
+function flattenPatchPaths(operations) {
+    const paths = [];
+    for (const operation of operations) {
+        const path = patchPathToPath(operation.path);
+        if (path) paths.push(path);
+        if (typeof operation.from === "string") {
+            const from = patchPathToPath(operation.from);
+            if (from) paths.push(from);
+        }
+    }
+    return [...new Set(paths)];
+}
+
 export function flattenChangedPaths(changes, prefix = "") {
     if (!changes || typeof changes !== "object") return [];
+    if (isPatchArray(changes)) {
+        const paths = flattenPatchPaths(changes);
+        return prefix ? paths.map((path) => `${prefix}.${path}`) : paths;
+    }
     const paths = [];
     for (const [key, value] of Object.entries(changes)) {
         const path = prefix ? `${prefix}.${key}` : key;
@@ -70,6 +113,43 @@ export function flattenChangedPaths(changes, prefix = "") {
         }
     }
     return paths;
+}
+
+function isHudLayoutPath(path) {
+    const root = `flags.${MODULE_ID}.hudLayout`;
+    return path === `flags.${MODULE_ID}`
+        || path === root
+        || path.startsWith(`${root}.`)
+        || path === `flags.${MODULE_ID}.-=hudLayout`
+        || path.startsWith(`flags.${MODULE_ID}.-=hudLayout.`);
+}
+
+function classifyItemPaths(paths) {
+    let structural = false;
+    let uses = false;
+    for (const path of paths) {
+        if (path !== "items" && !path.startsWith("items.")) continue;
+        if (path === "items") {
+            structural = true;
+            continue;
+        }
+        const rest = path.slice("items.".length);
+        const dot = rest.indexOf(".");
+        const itemPath = dot === -1 ? "" : rest.slice(dot + 1);
+        if (!itemPath) {
+            // Whole item add/replace/remove at /foundry/items/<index> or "-".
+            structural = true;
+        } else if (matchesAny([itemPath], STRUCTURAL_ITEM_PATHS)) {
+            structural = true;
+        } else if (matchesAny([itemPath], USES_ITEM_PATHS)) {
+            uses = true;
+        } else {
+            // Name/image/flags changes still need the cell refreshed; deriving
+            // is safe and avoids guessing the UUID from an array index.
+            structural = true;
+        }
+    }
+    return { structural, uses };
 }
 
 function matchesPath(path, root) {
@@ -134,12 +214,14 @@ export function classifyItemEvents(events = []) {
  */
 export function classifyActorChanges(changes = {}) {
     const paths = flattenChangedPaths(changes);
+    const patch = isPatchArray(changes);
 
-    const moduleFlags = changes?.flags?.[MODULE_ID];
+    const moduleFlags = !patch ? changes?.flags?.[MODULE_ID] : null;
     const layoutChanged = !!(
         (moduleFlags && ("hudLayout" in moduleFlags || "-=hudLayout" in moduleFlags)) ||
-        changes?.[`flags.${MODULE_ID}.hudLayout`] !== undefined ||
-        changes?.[`flags.${MODULE_ID}.-=hudLayout`] !== undefined
+        (!patch && (changes?.[`flags.${MODULE_ID}.hudLayout`] !== undefined
+            || changes?.[`flags.${MODULE_ID}.-=hudLayout`] !== undefined)) ||
+        paths.some((path) => isHudLayoutPath(path))
     );
 
     const resources = [];
@@ -147,9 +229,20 @@ export function classifyActorChanges(changes = {}) {
     if (matchesAny(paths, SPELL_PATHS)) resources.push("spells");
     if (matchesAny(paths, RESOURCE_PATHS)) resources.push("resources");
     if (matchesAny(paths, PORTRAIT_PATHS)) resources.push("portrait");
-    if (changes?.effects || changes?.statuses) resources.push("activeEffects");
+    if ((!patch && (changes?.effects || changes?.statuses))
+        || paths.some((path) => path === "effects" || path.startsWith("effects.")
+            || path === "statuses" || path.startsWith("statuses."))) {
+        resources.push("activeEffects");
+    }
 
-    const itemSummary = !!changes?.items;
+    const itemPaths = classifyItemPaths(paths);
+    if (itemPaths.uses && !itemPaths.structural) resources.push("uses");
+
+    // Direct structural actor fields (e.g. a patch targeting system.identifier)
+    // also require a derive; patch values are never treated as snapshots.
+    const directStructural = paths.some((path) =>
+        matchesAny([path], STRUCTURAL_ITEM_PATHS) && !path.startsWith("items."));
+    const itemSummary = !!(!patch && changes?.items) || itemPaths.structural || directStructural;
     const unique = [...new Set(resources)];
 
     return {
@@ -157,5 +250,7 @@ export function classifyActorChanges(changes = {}) {
         resources: unique,
         itemSummary,
         onlyResources: !layoutChanged && !itemSummary && unique.length > 0,
+        patch,
+        paths,
     };
 }

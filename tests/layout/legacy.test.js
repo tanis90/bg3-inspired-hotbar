@@ -119,7 +119,7 @@ test("linked legacy containersConfig becomes in-memory placements, then seeds th
   assert.equal(after.items.find((item) => item.uuid === beta.uuid).hidden, true);
 });
 
-test("unlinked token-scoped legacy UUIDs convert; base-actor UUIDs are diagnosed", async () => {
+test("unlinked token-scoped legacy base UUIDs convert; foreign same-tail UUIDs are diagnosed", async () => {
   const tokenUuid = "Scene.s1.Token.t1.Actor.a1";
   const tokenItem = makeItem("token-action", "feat", "Token Action", {
     identifier: "token-action",
@@ -127,11 +127,18 @@ test("unlinked token-scoped legacy UUIDs convert; base-actor UUIDs are diagnosed
   });
   delete tokenItem.uuid;
   const tokenItemUuid = `${tokenUuid}.Item.token-action`;
+  const baseItem = makeItem("base-action", "feat", "Base Action", {
+    identifier: "base-action",
+    activation: { type: "action" }
+  }, {
+    uuid: `${tokenUuid}.Item.base-action`
+  });
   const baseUuid = "Actor.a1.Item.base-action";
+  const foreignUuid = "Actor.other.Item.base-action";
   const actor = makeActor({
     id: "synthetic",
     uuid: tokenUuid,
-    items: [tokenItem],
+    items: [tokenItem, baseItem],
     flags: {
       "bg3-inspired-hotbar": {
         containersConfig: {
@@ -139,7 +146,8 @@ test("unlinked token-scoped legacy UUIDs convert; base-actor UUIDs are diagnosed
             index: 0,
             items: {
               "0-0": { uuid: tokenItemUuid },
-              "1-0": { uuid: baseUuid }
+              "1-0": { uuid: baseUuid },
+              "2-0": { uuid: foreignUuid }
             }
           }]
         }
@@ -153,8 +161,13 @@ test("unlinked token-scoped legacy UUIDs convert; base-actor UUIDs are diagnosed
     index: 0,
     slot: "0-0"
   });
-  assert.equal(placementFor(read, baseUuid), null);
+  assert.deepEqual(placementFor(read, baseItem.uuid), {
+    container: "hotbar",
+    index: 0,
+    slot: "1-0"
+  });
   assert.equal(read.items.some((item) => item.uuid === tokenItemUuid), true);
+  assert.equal(placementFor(read, foreignUuid), null);
   assert.ok(read.diagnostics.some((entry) => entry.code === "LEGACY_REFERENCE_NOT_OWNED"));
   assert.deepEqual(actor.writes, []);
 });

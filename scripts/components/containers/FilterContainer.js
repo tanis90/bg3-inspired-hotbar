@@ -1,6 +1,7 @@
 import { BG3Component } from "../component.js";
 import { BG3CONFIG } from "../../utils/config.js";
 import { FilterButton } from "../buttons/filterButton.js";
+import { applyFilterStateToElements, collectFilterElements, matchesCellFilter } from "../../ui/filter-state.js";
 
 export class FilterContainer extends BG3Component {
     constructor(data) {
@@ -149,43 +150,36 @@ export class FilterContainer extends BG3Component {
     }
 
     getDataToCompare(filter, cell) {
-        if(!filter) return false;
-        switch (filter.data.id) {
-            case 'spell':
-                if(filter.data.isPact) return cell.dataset.preparationMode === 'pact';
-                else if(filter.data.isApothecary) return cell.dataset.preparationMode === 'apothecary';
-                else return parseInt(cell.dataset.level) === filter.data.level;
-            case 'feature':
-                return cell.dataset.itemType === 'feat';
-            default:
-                return filter.data.id === cell.dataset.actionType ||
-                    cell.dataset.activationTypes?.split(',').includes(filter.data.id) ||
-                    cell.dataset.activityActionTypes?.split(',').includes(filter.data.id);
-        }
+        return matchesCellFilter(filter?.data ?? filter, cell?.dataset ?? {});
     }
-        
+
+    _filterElements() {
+        const elements = collectFilterElements(ui.BG3HOTBAR?._allGrids?.() ?? []);
+        if (elements.length > 0) return elements;
+
+        // Fallback for early render / external composition.
+        const root = document.querySelector("#bg3-hotbar-container");
+        if (!root) return [];
+        return Array.from(root.querySelectorAll(
+            ".bg3-hotbar-container .bg3-hotbar-subcontainer .hotbar-cell.has-item, " +
+            ".bg3-weapon-container .bg3-hotbar-subcontainer .hotbar-cell.has-item"
+        ));
+    }
+
     updateCellFilterState() {
         for(const filter of this.components) {
             const isUsed = this.used.includes(filter);
             filter.element.style.borderColor = this._highlighted === filter && !isUsed ? filter.data.color : 'transparent';
             filter.element.classList.toggle('used', isUsed);
         }
-        $('.bg3-hotbar-container .bg3-hotbar-subcontainer .has-item').each(async (index, cell) => {
-            try {
-                const isUsed = !!this._used.filter(f => this.getDataToCompare(f, cell) === true).length,
-                    isHighlighted = this.getDataToCompare(this._highlighted, cell);
-                cell.classList.toggle('used', isUsed);
-                if(!this.highlighted) {
-                    cell.dataset.highlight = false;
-                    return;
-                }
-                cell.dataset.highlight = isHighlighted && !isUsed ? 'highlight' : 'excluded';
-            } catch (error) {
-                console.error("Error updating highlights:", error);
-            }
-        })
+
+        applyFilterStateToElements(this._filterElements(), {
+            filters: this.components,
+            used: this._used,
+            highlighted: this._highlighted,
+        });
     }
-        
+
     _checkBonusReactionUsed() {
         // effect._id === "dnd5ebonusaction"
         // effect._id === "dnd5ereaction000"
