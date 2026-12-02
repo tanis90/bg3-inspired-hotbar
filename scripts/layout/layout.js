@@ -233,9 +233,10 @@ function layoutState(layout, placements, hidden, activeSet) {
   });
 }
 
-export function applyOperations(currentLayout, operations, legacyActiveSet = 0) {
+export function applyOperations(currentLayout, operations, legacyActiveSet = 0, options = {}) {
   const placements = placementsFromLayout(currentLayout);
   const hidden = new Set(currentLayout?.hidden ?? []);
+  const knownUuids = options?.knownUuids ?? null;
   let activeSet = currentLayout?.activeSet ?? legacyActiveSet;
   let anyChanged = false;
   const operationDiffs = [];
@@ -251,17 +252,30 @@ export function applyOperations(currentLayout, operations, legacyActiveSet = 0) 
           placement.index === operation.index &&
           placement.slot === operation.slot
         ) {
+          if (knownUuids && !knownUuids.has(uuid)) {
+            throw layoutError("INVALID_OPERATION", "Move target is occupied by a stale placement", {
+              uuid: operation.uuid,
+              target: {
+                container: operation.container,
+                index: operation.index,
+                slot: operation.slot
+              },
+              staleUuid: uuid
+            });
+          }
           placements.delete(uuid);
           displaced.push(uuid);
         }
       }
+      const wasHidden = hidden.has(operation.uuid);
+      if (wasHidden) hidden.delete(operation.uuid);
       const after = {
         uuid: operation.uuid,
         container: operation.container,
         index: operation.index,
         slot: operation.slot
       };
-      const changed = displaced.length > 0 || !before || !deepEqual(before, after);
+      const changed = displaced.length > 0 || wasHidden || !before || !deepEqual(before, after);
       if (changed) {
         placements.set(operation.uuid, after);
         anyChanged = true;
@@ -271,6 +285,8 @@ export function applyOperations(currentLayout, operations, legacyActiveSet = 0) 
         uuid: operation.uuid,
         before,
         after,
+        hiddenBefore: wasHidden,
+        hiddenAfter: false,
         displaced,
         status: changed ? "applied" : "noop"
       });
@@ -372,7 +388,12 @@ export function layoutForRead(raw) {
 }
 
 export function sanitizeActiveSet(value) {
-  return Number.isInteger(value) && value >= 0 && value < CONTAINERS.weapon.count ? value : 0;
+  const number = typeof value === "number"
+    ? value
+    : typeof value === "string" && value.trim() !== ""
+      ? Number(value)
+      : Number.NaN;
+  return Number.isInteger(number) && number >= 0 && number < CONTAINERS.weapon.count ? number : 0;
 }
 
 export function readLegacyActiveSet(actor) {

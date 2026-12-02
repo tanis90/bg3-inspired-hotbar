@@ -4,6 +4,7 @@ import { ControlsManager } from "../../managers/ControlsManager.js";
 import { MenuContainer } from "./MenuContainer.js";
 import { ContainerPopover } from "./ContainerPopover.js";
 import { collectActivationTypes } from "../../ui/activation-types.js";
+import { applyCellState } from "../../ui/cell-state.js";
 
 export class GridCell extends BG3Component {
     constructor(data, parent) {
@@ -131,20 +132,6 @@ export class GridCell extends BG3Component {
                     }
                 },
                 divider: {visibility: !this.data.item},
-                populate: {
-                    label: 'Auto-Populate This Container', icon: 'fas fa-magic',
-                    visibility: this.data.delOnly || (!ui.BG3HOTBAR.manager.actor && ui.BG3HOTBAR.manager.canGMHotbar()),
-                    click: () => {
-                        this._parent.menuItemAction('populate');
-                    }
-                },
-                sort: {
-                    label: 'Sort Items In This Container', icon: 'fas fa-sort',
-                    visibility: this.data.delOnly || (!ui.BG3HOTBAR.manager.actor && ui.BG3HOTBAR.manager.canGMHotbar()),
-                    click: () => {
-                        this._parent.menuItemAction('sort');
-                    }
-                },
                 clear: {
                     label: 'Clear Container', icon: 'fas fa-trash-alt',
                     click: () => {
@@ -428,48 +415,27 @@ export class GridCell extends BG3Component {
         this.element.setAttribute('data-slot', slotKey);
         this.element.setAttribute('draggable', !!this.data.item);
         this.element.classList.toggle('has-item', !!this.data.item);
-        if(this.data.item) {
-            const itemData = await this.item;
-            if(itemData) {
-                const activationTypes = collectActivationTypes(itemData);
-                this.element.dataset.itemUuid = itemData.uuid;
-                this.element.dataset.actionType = itemData.system?.activation?.type?.toLowerCase() ?? itemData.activation?.type?.toLowerCase() ?? activationTypes[0] ?? null;
-                this.element.dataset.activationTypes = activationTypes.join(',');
-                this.element.dataset.activityActionTypes = activationTypes.join(',');
-                this.element.dataset.itemType = itemData.type;
 
-                switch (itemData.type) {
-                    case 'spell':
-                        this.element.dataset.preparationMode = itemData.system.method ?? itemData.system.preparation?.mode;
-                        this.element.dataset.level = itemData.system.level;
-                        break;
-                    case 'feat':
-                        this.element.dataset.featType = itemData.system?.type?.value || 'default';
-                        break;
-                    case 'weapon':
-                        const is2h = this.check2Handed(itemData);
-                        this.element.classList.toggle('has-2h', is2h);
-                        if(is2h) this._parent.element.style.setProperty('--bg-2h', `url(${itemData.img.startsWith('http') ? '' : '/'}${itemData.img})`);
-                        else this._parent.element.style.removeProperty('--bg-2h');
-                        break;
-                    default:
-                        break;
-                }
-            }
-        } else {
-            delete this.element.dataset.itemUuid;
-            delete this.element.dataset.actionType;
-            delete this.element.dataset.activationTypes;
-            delete this.element.dataset.activityActionTypes;
-            delete this.element.dataset.itemType;
-            delete this.element.dataset.preparationMode;
-            delete this.element.dataset.level;
-            delete this.element.dataset.featType;
-            if($(this.element).hasClass('has-2h')) {
-                this.element.classList.remove('has-2h');
-                this._parent.element.style.removeProperty('--bg-2h');
-            }
-        }
+        const itemData = this.data.item ? await this.item : null;
+        const activationTypes = itemData ? collectActivationTypes(itemData) : [];
+        const isTwoHanded = !!(
+            itemData &&
+            itemData.type === 'weapon' &&
+            this.check2Handed(itemData)
+        );
+        const twoHandedBackground = isTwoHanded
+            ? `url(${itemData.img.startsWith('http') ? '' : '/'}${itemData.img})`
+            : null;
+
+        // Always clear first: a cell can be reused for a different item type
+        // (pact spell -> weapon -> feat) and must not retain old state.
+        applyCellState({
+            element: this.element,
+            parentElement: this._parent?.element ?? null,
+            itemData,
+            activationTypes,
+            twoHandedBackground,
+        });
     }
 
     /**

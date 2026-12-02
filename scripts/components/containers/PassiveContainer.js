@@ -1,6 +1,7 @@
 import { BG3CONFIG } from '../../utils/config.js';
 import { PassiveButton } from '../buttons/passiveButton.js';
 import { BG3Component } from "../component.js";
+import { isPassiveItem } from "../../ui/passive-item.js";
 
 export class PassiveContainer extends BG3Component {
     constructor(data) {
@@ -17,11 +18,7 @@ export class PassiveContainer extends BG3Component {
 
     get allPassives() {
         if(!this.actor?.items) return [];
-        return this.actor.items.filter(item =>
-            item.type === "feat" &&
-            item.system.activities instanceof Map &&
-            item.system.activities.size === 0
-        );
+        return this.actor.items.filter((item) => isPassiveItem(item));
     }
 
     /**

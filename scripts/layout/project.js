@@ -83,11 +83,25 @@ function effectiveEntry(item, placement) {
 export function buildEffective(items, layout, rules, legacyActiveSet = 0, diagnostics = []) {
   const allPlacements = placementMap(layout);
   const hidden = hiddenSet(layout);
+  const itemByUuid = new Map(items.map((item) => [item.uuid, item]));
+  const diagnosticsOut = diagnostics.slice();
   const visiblePlacements = new Map();
   const occupied = new Map();
 
   for (const [uuid, placement] of allPlacements.entries()) {
-    if (hidden.has(uuid) || !items.some((item) => item.uuid === uuid)) continue;
+    if (hidden.has(uuid)) continue;
+    const item = itemByUuid.get(uuid);
+    if (!item) continue;
+    if (!item.placeable) {
+      diagnosticsOut.push({
+        code: "PLACEMENT_INELIGIBLE",
+        message: "Saved placement is ignored until the item is eligible for the base projection",
+        uuid,
+        section: item.section,
+        reasons: item.reasons.slice()
+      });
+      continue;
+    }
     visiblePlacements.set(uuid, placement);
     occupied.set(slotKey(placement.container, placement.index, placement.slot), uuid);
   }
@@ -132,7 +146,7 @@ export function buildEffective(items, layout, rules, legacyActiveSet = 0, diagno
   for (const section of rules.sections) {
     const candidates = items.filter((item) => item.section === section.id && !hidden.has(item.uuid));
     const entries = candidates
-      .filter((item) => visiblePlacements.has(item.uuid) || section.independent)
+      .filter((item) => (item.placeable && visiblePlacements.has(item.uuid)) || section.independent)
       .sort((a, b) => {
         const placementA = visiblePlacements.get(a.uuid) ?? null;
         const placementB = visiblePlacements.get(b.uuid) ?? null;
@@ -141,7 +155,7 @@ export function buildEffective(items, layout, rules, legacyActiveSet = 0, diagno
         if (placementB) return 1;
         return compareStrings(a.sortKey, b.sortKey);
       })
-      .map((item) => effectiveEntry(item, visiblePlacements.get(item.uuid) ?? null));
+      .map((item) => effectiveEntry(item, item.placeable ? visiblePlacements.get(item.uuid) ?? null : null));
 
     if (entries.length > 0) {
       sections.push({ id: section.id, entries });
@@ -170,10 +184,10 @@ export function buildEffective(items, layout, rules, legacyActiveSet = 0, diagno
   return {
     sections,
     overflow,
-    hidden: Array.from(hidden).sort(),
+    hidden: Array.from(hidden).filter((uuid) => itemByUuid.has(uuid)).sort(),
     collapsed,
     activeSet: layout?.activeSet ?? legacyActiveSet,
     placements: Array.from(visiblePlacements.values()).sort(comparePlacements),
-    diagnostics: diagnostics.slice()
+    diagnostics: diagnosticsOut
   };
 }

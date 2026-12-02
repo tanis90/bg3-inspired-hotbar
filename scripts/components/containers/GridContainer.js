@@ -1,5 +1,3 @@
-import { AutoPopulateDialog } from "../../features/AutoPopulateContainer.js";
-import { AutoSort } from "../../features/AutoSort.js";
 import { BG3Component } from "../component.js";
 import { GridCell } from "./GridCell.js";
 import { ContainerPopover } from "./ContainerPopover.js";
@@ -24,12 +22,11 @@ export class GridContainer extends BG3Component {
     async menuItemAction(action) {
         switch (action) {
             case 'populate':
-                const dialog = new AutoPopulateDialog(this);
-                dialog.render(true);
-                break;
             case 'sort':
-                await AutoSort.sortContainer(this);
-                break;
+                // Retired from reachable UI. Keep the action name fail-closed
+                // for old callers instead of silently rewriting items.
+                console.warn(`BG3 Hotbar | "${action}" is retired and was skipped.`);
+                return false;
             case 'clear':
                 // Handle both regular containers and container popovers
                 if (this.id.startsWith('container_')) {

@@ -70,11 +70,8 @@ function deriveItemUuid(actor, item) {
   const itemId = asTrimmedString(item?.id ?? item?._id);
   if (!itemId) return null;
   const actorUuid = asTrimmedString(actor?.uuid);
-  const actorBase = actorUuid.startsWith("Actor.")
-    ? actorUuid
-    : asTrimmedString(actor?.id)
-      ? `Actor.${asTrimmedString(actor.id)}`
-      : "";
+  const actorBase = actorUuid
+    || (asTrimmedString(actor?.id) ? `Actor.${asTrimmedString(actor.id)}` : "");
   return actorBase ? `${actorBase}.Item.${itemId}` : null;
 }
 

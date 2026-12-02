@@ -71,6 +71,13 @@ test("name/image change is a cosmetic cell patch", () => {
     );
 });
 
+test("identifier changes are structural (multiattack/signature classification)", () => {
+    assert.equal(
+        classifyItemEvent({ kind: "update", changes: { system: { identifier: "multiattack" } } }).mode,
+        "structural"
+    );
+});
+
 test("preparation and equipment changes are structural", () => {
     assert.equal(
         classifyItemEvent({ kind: "update", changes: { system: { prepared: true } } }).mode,

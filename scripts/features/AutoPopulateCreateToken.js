@@ -17,6 +17,14 @@ export class AutoPopulateDefaults extends FormApplication {
         });
     }
 
+    render() {
+        // Retired from the reachable UI. Keep the class registered for
+        // compatibility but fail closed instead of exposing an auto-populate
+        // settings page.
+        ui.notifications?.warn?.("Auto-population settings are retired.");
+        return this;
+    }
+
     getData() {
         // Get current settings for each container
         const containerSettings = {

@@ -7,6 +7,7 @@ const MODULE_ID = "bg3-inspired-hotbar";
 const STRUCTURAL_ITEM_PATHS = [
     "type",
     "system.type",
+    "system.identifier",
     "system.activities",
     "system.activation",
     "system.level",

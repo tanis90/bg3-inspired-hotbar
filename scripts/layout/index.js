@@ -1,5 +1,6 @@
 import {
   LAYOUT_FLAG,
+  LAYOUT_VERSION,
   MODULE_ID,
   RULES_VERSION
 } from "./constants.js";
@@ -9,9 +10,14 @@ import {
   applyOperations,
   canonicalLayout,
   layoutForRead,
+  parseLayout,
   readLegacyActiveSet,
   validateOperations
 } from "./layout.js";
+import {
+  convertLegacyContainersConfig,
+  readLegacyContainersConfig
+} from "./legacy.js";
 import { buildEffective, filterOwnedLayout } from "./project.js";
 import { selectRules } from "./rules.js";
 import { buildReadState, readStateMatches } from "./read-state.js";
@@ -36,8 +42,29 @@ function prepareActor(actor) {
   const itemByUuid = new Map(items.map((item) => [item.uuid, item]));
   const rawLayout = readLayoutFlag(actor);
   const parsed = layoutForRead(rawLayout);
-  const owned = filterOwnedLayout(parsed.layout, itemByUuid);
+  const hasHudLayout = rawLayout != null;
+  const persistedLayout = parsed.layout;
   const legacyActiveSet = readLegacyActiveSet(actor);
+  const legacy = convertLegacyContainersConfig(
+    readLegacyContainersConfig(actor),
+    itemByUuid,
+    legacyActiveSet
+  );
+  const activeLayout = hasHudLayout ? persistedLayout : legacy.layout;
+  const layoutSource = hasHudLayout
+    ? persistedLayout
+      ? "hudLayout"
+      : "invalid"
+    : legacy.layout
+      ? "containersConfig"
+      : "default";
+  const layoutInvalid = parsed.diagnostics.find((diagnostic) => diagnostic.code === "LAYOUT_INVALID") ?? null;
+  const baseDiagnostics = [
+    ...normalized.diagnostics,
+    ...parsed.diagnostics,
+    ...(hasHudLayout ? [] : legacy.diagnostics)
+  ];
+
   return {
     actor,
     actorUuid,
@@ -46,11 +73,17 @@ function prepareActor(actor) {
     items,
     itemByUuid,
     rawLayout,
-    layout: owned.layout,
+    persistedLayout,
+    legacyPresent: legacy.present,
+    legacyLayout: legacy.layout,
+    legacyDiagnostics: legacy.diagnostics,
+    activeLayout,
+    layoutSource,
     legacyActiveSet,
     itemDiagnostics: normalized.diagnostics,
-    layoutInvalid: parsed.diagnostics.find((diagnostic) => diagnostic.code === "LAYOUT_INVALID") ?? null,
-    diagnostics: [...normalized.diagnostics, ...parsed.diagnostics, ...owned.diagnostics]
+    layoutInvalid,
+    baseDiagnostics,
+    diagnostics: baseDiagnostics
   };
 }
 
@@ -92,32 +125,52 @@ function publicItems(prepared, effective) {
     });
 }
 
-function buildReadResult(prepared, layout, rawLayout, diagnostics) {
-  const owned = filterOwnedLayout(layout, prepared.itemByUuid);
-  const allDiagnostics = diagnostics ?? [...prepared.itemDiagnostics, ...owned.diagnostics];
+function buildReadResult(prepared, overrides = {}) {
+  const effectiveLayout = "effectiveLayout" in overrides
+    ? overrides.effectiveLayout
+    : prepared.activeLayout;
+  const persistedLayout = "persistedLayout" in overrides
+    ? overrides.persistedLayout
+    : prepared.persistedLayout;
+  const rawLayout = "rawLayout" in overrides
+    ? overrides.rawLayout
+    : prepared.rawLayout;
+  const legacyLayout = "legacyLayout" in overrides
+    ? overrides.legacyLayout
+    : prepared.legacyLayout;
+  const layoutSource = "layoutSource" in overrides
+    ? overrides.layoutSource
+    : prepared.layoutSource;
+  const baseDiagnostics = overrides.diagnostics ?? prepared.baseDiagnostics;
+  const display = persistedLayout
+    ? filterOwnedLayout(persistedLayout, prepared.itemByUuid)
+    : { layout: null, diagnostics: [] };
+  const allDiagnostics = [...baseDiagnostics, ...display.diagnostics];
   const effective = buildEffective(
     prepared.items,
-    owned.layout,
+    effectiveLayout,
     prepared.rules,
     prepared.legacyActiveSet,
     allDiagnostics
   );
+  effective.layoutSource = layoutSource;
   const readState = buildReadState({
     actorUuid: prepared.actorUuid,
     actorType: prepared.actorType,
     rules: prepared.rules,
     items: prepared.items,
     rawLayout,
+    legacyLayout,
     legacyActiveSet: prepared.legacyActiveSet
   });
   return {
     actorUuid: prepared.actorUuid,
     rulesVersion: RULES_VERSION,
     items: publicItems(prepared, effective),
-    layout: owned.layout,
+    layout: display.layout,
     effective,
     readState,
-    diagnostics: allDiagnostics
+    diagnostics: effective.diagnostics
   };
 }
 
@@ -147,7 +200,13 @@ function assertExpectedReadState(expected, actual) {
   }
 }
 
-function resetResult(beforeState, prepared, afterState, changed, dryRun, written) {
+function resetResult(beforeState, prepared, afterState, {
+  changed,
+  dryRun,
+  written,
+  nextLayout,
+  tombstone
+}) {
   return {
     actorUuid: prepared.actorUuid,
     before: beforeState.effective,
@@ -157,10 +216,11 @@ function resetResult(beforeState, prepared, afterState, changed, dryRun, written
       operations: [{
         op: "reset",
         before: beforeState.layout,
-        after: null,
+        after: nextLayout,
+        tombstone,
         status: changed ? "applied" : "noop"
       }],
-      layout: { before: beforeState.layout, after: null },
+      layout: { before: beforeState.layout, after: nextLayout },
       displaced: []
     },
     readState: written ? afterState.readState : beforeState.readState,
@@ -173,38 +233,105 @@ function resetResult(beforeState, prepared, afterState, changed, dryRun, written
 export function createLayoutApi() {
   async function read(actor) {
     const prepared = prepareActor(actor);
-    return buildReadResult(prepared, prepared.layout, prepared.rawLayout, prepared.diagnostics);
+    return buildReadResult(prepared);
   }
 
   async function apply(actor, operations, options = {}) {
     const opts = normalizeOptions(options);
     const prepared = prepareActor(actor);
     const normalizedOperations = validateOperations(operations, prepared.itemByUuid);
-    const beforeState = buildReadResult(prepared, prepared.layout, prepared.rawLayout, prepared.diagnostics);
+    const beforeState = buildReadResult(prepared);
     assertExpectedReadState(opts.expectedReadState, beforeState.readState);
 
     const isReset = normalizedOperations.length === 1 && normalizedOperations[0].op === "reset";
 
     if (isReset) {
-      const changed = prepared.rawLayout != null;
+      const tombstoneActiveSet = prepared.persistedLayout?.activeSet ?? prepared.legacyActiveSet;
+      const nextLayout = prepared.legacyPresent
+        ? canonicalLayout({
+            v: LAYOUT_VERSION,
+            placements: [],
+            hidden: [],
+            activeSet: tombstoneActiveSet
+          })
+        : null;
+      const alreadyAtResetState = nextLayout == null
+        ? prepared.rawLayout == null
+        : prepared.rawLayout != null && deepEqual(prepared.persistedLayout, nextLayout);
+      const changed = !alreadyAtResetState;
+      const afterState = buildReadResult(prepared, {
+        effectiveLayout: nextLayout,
+        persistedLayout: nextLayout,
+        rawLayout: nextLayout,
+        legacyLayout: nextLayout ? prepared.legacyLayout : null,
+        diagnostics: prepared.itemDiagnostics,
+        layoutSource: nextLayout ? "hudLayout" : "default"
+      });
       if (!changed) {
-        return resetResult(beforeState, prepared, beforeState, false, opts.dryRun, false);
-      }
-      const afterState = buildReadResult(prepared, null, null, prepared.itemDiagnostics);
-      if (opts.dryRun) {
-        return resetResult(beforeState, prepared, afterState, true, true, false);
-      }
-      if (typeof actor.unsetFlag !== "function") {
-        throw layoutError("INVALID_ACTOR", "Actor cannot unset flags");
-      }
-      await actor.unsetFlag(MODULE_ID, LAYOUT_FLAG);
-      const readback = await read(actor);
-      if (readback.layout != null || readLayoutFlag(actor) != null) {
-        throw layoutError("READBACK_MISMATCH", "hudLayout still exists after reset", {
-          layout: readback.layout
+        return resetResult(beforeState, prepared, beforeState, {
+          changed: false,
+          dryRun: opts.dryRun,
+          written: false,
+          nextLayout,
+          tombstone: nextLayout != null
         });
       }
-      return resetResult(beforeState, prepared, readback, true, false, true);
+      if (opts.dryRun) {
+        return resetResult(beforeState, prepared, afterState, {
+          changed: true,
+          dryRun: true,
+          written: false,
+          nextLayout,
+          tombstone: nextLayout != null
+        });
+      }
+      if (nextLayout == null) {
+        if (typeof actor.unsetFlag !== "function") {
+          throw layoutError("INVALID_ACTOR", "Actor cannot unset flags");
+        }
+        await actor.unsetFlag(MODULE_ID, LAYOUT_FLAG);
+        const readback = await read(actor);
+        if (readback.layout != null || readLayoutFlag(actor) != null) {
+          throw layoutError("READBACK_MISMATCH", "hudLayout still exists after reset", {
+            layout: readback.layout
+          });
+        }
+        return resetResult(beforeState, prepared, readback, {
+          changed: true,
+          dryRun: false,
+          written: true,
+          nextLayout: null,
+          tombstone: false
+        });
+      }
+
+      if (typeof actor.setFlag !== "function") {
+        throw layoutError("INVALID_ACTOR", "Actor cannot set flags");
+      }
+      await actor.setFlag(MODULE_ID, LAYOUT_FLAG, nextLayout);
+      const readback = await read(actor);
+      let readbackLayout;
+      try {
+        readbackLayout = parseLayout(readLayoutFlag(actor));
+      } catch (error) {
+        throw layoutError("READBACK_MISMATCH", "reset tombstone readback is not a valid v1 layout", {
+          expected: nextLayout,
+          error: error.message
+        });
+      }
+      if (!deepEqual(readbackLayout, nextLayout)) {
+        throw layoutError("READBACK_MISMATCH", "reset tombstone readback did not match", {
+          expected: nextLayout,
+          actual: readbackLayout
+        });
+      }
+      return resetResult(beforeState, prepared, readback, {
+        changed: true,
+        dryRun: false,
+        written: true,
+        nextLayout,
+        tombstone: true
+      });
     }
 
     if (prepared.layoutInvalid) {
@@ -213,9 +340,20 @@ export function createLayoutApi() {
       });
     }
 
-    const applied = applyOperations(prepared.layout, normalizedOperations, prepared.legacyActiveSet);
+    const applied = applyOperations(
+      prepared.activeLayout,
+      normalizedOperations,
+      prepared.legacyActiveSet,
+      { knownUuids: prepared.itemByUuid }
+    );
     const nextLayout = applied.layout == null ? null : canonicalLayout(applied.layout);
-    const afterState = buildReadResult(prepared, nextLayout, nextLayout, prepared.itemDiagnostics);
+    const afterState = buildReadResult(prepared, {
+      effectiveLayout: nextLayout,
+      persistedLayout: nextLayout,
+      rawLayout: nextLayout,
+      diagnostics: prepared.itemDiagnostics,
+      layoutSource: nextLayout ? "hudLayout" : "default"
+    });
     const changed = applied.changed;
     const diff = {
       changed,
@@ -241,19 +379,29 @@ export function createLayoutApi() {
       throw layoutError("INVALID_ACTOR", "Actor cannot set flags");
     }
     await actor.setFlag(MODULE_ID, LAYOUT_FLAG, nextLayout);
-    const readback = await read(actor);
-    if (!deepEqual(readback.layout, nextLayout)) {
-      throw layoutError("READBACK_MISMATCH", "hudLayout readback did not match the requested layout", {
+    let readbackLayout;
+    try {
+      readbackLayout = parseLayout(readLayoutFlag(actor));
+    } catch (error) {
+      throw layoutError("READBACK_MISMATCH", "hudLayout readback is not a valid v1 layout", {
         expected: nextLayout,
-        actual: readback.layout
+        error: error.message
       });
     }
+    if (!deepEqual(readbackLayout, nextLayout)) {
+      throw layoutError("READBACK_MISMATCH", "hudLayout readback did not match the requested layout", {
+        expected: nextLayout,
+        actual: readbackLayout
+      });
+    }
+    const readback = await read(actor);
     const expectedReadState = buildReadState({
       actorUuid: prepared.actorUuid,
       actorType: prepared.actorType,
       rules: prepared.rules,
       items: prepared.items,
       rawLayout: nextLayout,
+      legacyLayout: prepared.legacyLayout,
       legacyActiveSet: prepared.legacyActiveSet
     });
     if (expectedReadState.signature !== readback.readState.signature) {

@@ -5,7 +5,7 @@ import {
   SECTION_IDS,
   SPELL_METHODS_WITHOUT_PREPARATION
 } from "./constants.js";
-import { uniquePush } from "./util.js";
+import { asArray, uniquePush } from "./util.js";
 
 const ACTIONABLE = new Set(ACTIONABLE_ITEM_TYPES);
 const NON_ACTIONABLE = new Set(NON_ACTIONABLE_ITEM_TYPES);
@@ -69,6 +69,27 @@ function primaryActivity(item, preferredActivation) {
   return item.activities.find((activity) => activity.active) ?? item.activities[0];
 }
 
+function isActiveActivationType(type) {
+  return typeof type === "string" && type.trim() !== "" && type.trim().toLowerCase() !== "none";
+}
+
+export function isPassiveItem(item) {
+  if (!item || typeof item !== "object") return false;
+  const itemType = item.itemType ?? item.type;
+  if (itemType !== "feat") return false;
+  if (typeof item.hasActiveActivation === "boolean") return !item.hasActiveActivation;
+  if (Array.isArray(item.activationTypes)) return !item.activationTypes.some(isActiveActivationType);
+
+  const activities = item.activities ?? item.system?.activities;
+  if (activities != null) {
+    for (const activity of asArray(activities)) {
+      if (isActiveActivationType(activity?.activation?.type ?? activity?.activationType)) return false;
+    }
+  }
+  const legacy = item.system?.activation?.type ?? item.activation?.type;
+  return !isActiveActivationType(legacy);
+}
+
 function spellEligibility(item, rules) {
   if (rules.isNpc) {
     return { eligible: true, reasons: ["NPC_STATBLOCK_SPELL"] };
@@ -100,7 +121,7 @@ export function classifyItem(item, rules) {
 
   const npcMultiattack = rules.isNpc && isMultiattack(item);
   const npcSignature = rules.isNpc && !npcMultiattack && isSignatureAction(item);
-  const isPassiveFeat = item.itemType === "feat" && !item.hasActiveActivation;
+  const isPassiveFeat = isPassiveItem(item);
 
   if (npcMultiattack) {
     section = rules.multiattackSectionId;

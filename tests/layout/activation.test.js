@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { createLayoutApi } from "../../scripts/layout/index.js";
+import { isPassiveItem } from "../../scripts/layout/classify.js";
 import { activities, entriesFor, makeActor, makeItem, placementFor } from "./fixtures.js";
 
 const api = createLayoutApi();
@@ -110,4 +111,42 @@ test("activation types come from activities first, legacy activation is a fallba
   ]);
   assert.equal(entriesFor(result.effective, "passives").length, 2);
   assert.deepEqual(actor.writes, []);
+});
+
+
+test("isPassiveItem shares the classification rule for raw and read items", async () => {
+  assert.equal(isPassiveItem({ itemType: "feat", hasActiveActivation: false }), true);
+  assert.equal(isPassiveItem({ itemType: "feat", activationTypes: [] }), true);
+  assert.equal(isPassiveItem({ itemType: "feat", activationTypes: ["none"] }), true);
+  assert.equal(isPassiveItem({ itemType: "feat", hasActiveActivation: true, activationTypes: ["action"] }), false);
+  assert.equal(isPassiveItem({ itemType: "weapon", activationTypes: [] }), false);
+  assert.equal(isPassiveItem({
+    itemType: "feat",
+    activities: [{ activation: { type: "none" } }, { activation: { type: "" } }]
+  }), true);
+  assert.equal(isPassiveItem({
+    itemType: "feat",
+    activities: [{ activation: { type: "action" } }]
+  }), false);
+  assert.equal(isPassiveItem({
+    type: "feat",
+    system: {
+      activities: { a: { activation: { type: "none" } } },
+      activation: { type: "none" }
+    }
+  }), true);
+
+  const passive = makeItem("passive-none", "feat", "Passive None", {
+    identifier: "passive-none",
+    activities: activities({ id: "none", type: "utility", activation: { type: "none" } })
+  });
+  const active = makeItem("active-one", "feat", "Active One", {
+    identifier: "active-one",
+    activities: activities({ id: "go", type: "utility", activation: { type: "action" } })
+  });
+  const result = await api.read(makeActor({ items: [passive, active] }));
+  const passiveRead = result.items.find((item) => item.uuid.endsWith("passive-none"));
+  const activeRead = result.items.find((item) => item.uuid.endsWith("active-one"));
+  assert.equal(isPassiveItem(passiveRead), true);
+  assert.equal(isPassiveItem(activeRead), false);
 });

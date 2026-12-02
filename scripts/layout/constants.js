@@ -1,6 +1,7 @@
 export const MODULE_ID = "bg3-inspired-hotbar";
 export const LAYOUT_FLAG = "hudLayout";
 export const LEGACY_ACTIVE_SET_FLAG = "activeSet";
+export const LEGACY_CONTAINERS_FLAG = "containersConfig";
 export const RULES_VERSION = 1;
 export const LAYOUT_VERSION = 1;
 

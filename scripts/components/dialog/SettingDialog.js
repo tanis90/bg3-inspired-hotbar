@@ -109,7 +109,7 @@ export class HotbarSettingDialog extends ThemeSettingDialog {
             {label: 'General',
             fields: ['showItemNames', 'showItemUses', 'highlightStyle']},
             {label: 'Common Actions',
-            fields: ['showCombatContainer', 'autoPopulateCombatContainer', 'chooseCPRActions', 'lockCombatContainer']},
+            fields: ['showCombatContainer', 'lockCombatContainer']},
             {label: 'Others',
             fields: ['fadeControlsMenu', 'showRestTurnButton']}
         ]
@@ -128,7 +128,7 @@ export class CombatSettingDialog extends ThemeSettingDialog {
         super();
         this.keys = [
             {label: 'none',
-            fields: ['showCombatContainer', 'autoPopulateCombatContainer', 'lockCombatContainer']}
+            fields: ['showCombatContainer', 'lockCombatContainer']}
         ]
     }
 
@@ -143,10 +143,10 @@ export class CombatSettingDialog extends ThemeSettingDialog {
 export class AutoPopulateSettingDialog extends ThemeSettingDialog {
     constructor () {
         super();
-        this.keys = [
-            {label: 'none',
-            fields: ['enforceSpellPreparationPC', 'enforceSpellPreparationNPC', 'autoPopulateLinkedTokens', 'autoPopulateUnlinkedTokens', 'containerAutoPopulateSettings']}
-        ]
+        // Auto-population is retired from the reachable UI. The menu
+        // registration may remain for compatibility, but it exposes no
+        // auto-populate settings anymore.
+        this.keys = []
     }
 
     static get defaultOptions() {

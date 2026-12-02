@@ -14,6 +14,7 @@ import { BG3TooltipManager } from './managers/TooltipManager.js';
 import { AdvContainer } from './components/containers/AdvContainer.js';
 import { createLayoutApi } from './layout/index.js';
 import { HudController } from './ui/hud-controller.js';
+import { isSameRenderedActor } from './ui/actor-identity.js';
 
 export class BG3Hotbar extends Application {
     constructor() {
@@ -100,12 +101,7 @@ export class BG3Hotbar extends Application {
     }
 
     _isItemActorCurrent(actor) {
-        const current = this.manager?.actor;
-        if (!current || !actor) return false;
-        if (actor.isToken) {
-            return actor.id === current.id && actor.token?.id === current.token?.id;
-        }
-        return actor.id === current.id;
+        return isSameRenderedActor(this.manager?.actor, actor);
     }
 
     _isItemEventRelevant(event) {
@@ -282,18 +278,18 @@ export class BG3Hotbar extends Application {
         // routed to the specific component and never derive the layout.
         if (changes?.prototypeToken?.actorLink === false) {
             const currentToken = this.manager.token;
-            if (currentToken && currentToken.actor?.id === actor.id) {
+            if (isSameRenderedActor(this.manager.actor, actor) && currentToken) {
                 await this.generate(currentToken);
             }
             return;
         }
 
-        if (actor?.id !== this.manager.actor?.id) return;
+        if (!isSameRenderedActor(this.manager.actor, actor)) return;
         await this.controller.onActorUpdate(actor, changes);
     }
 
     async _onUpdateActive(effect) {
-        if (effect?.parent?.id !== this.manager?.actor?.id) return;
+        if (!isSameRenderedActor(this.manager?.actor, effect?.parent)) return;
         try {
             const container = this.components?.container?.components?.activeContainer;
             if (container) await container.render();

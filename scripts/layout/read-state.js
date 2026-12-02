@@ -16,13 +16,15 @@ function layoutSignatureValue(rawLayout) {
   }
 }
 
-export function buildReadState({ actorUuid, actorType, rules, items, rawLayout, legacyActiveSet }) {
+export function buildReadState({ actorUuid, actorType, rules, items, rawLayout, legacyLayout, legacyActiveSet }) {
   const layout = layoutSignatureValue(rawLayout);
+  const legacy = layout == null ? layoutSignatureValue(legacyLayout) : null;
   const payload = {
     rulesVersion: RULES_VERSION,
     rules: { id: rules.id, version: rules.version },
     actor: { uuid: actorUuid, type: actorType ?? null },
     layout,
+    legacyLayout: legacy,
     legacyActiveSet: layout == null ? legacyActiveSet ?? 0 : null,
     items: items
       .slice()

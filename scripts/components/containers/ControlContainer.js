@@ -3,6 +3,7 @@ import { BG3Component } from "../component.js";
 import { BG3CONFIG } from "../../utils/config.js";
 import { MenuContainer } from "./MenuContainer.js";
 import { ControlsManager } from "../../managers/ControlsManager.js";
+import { importHudLayout } from "../../ui/layout-import.js";
 
 export class ControlContainer extends BG3Component {
     constructor(data) {
@@ -211,38 +212,22 @@ export class ControlContainer extends BG3Component {
                               try {
                                 const data = JSON.parse(e.target.result);
                                 const actor = ui.BG3HOTBAR.manager.actor;
-                                if (!actor || !data || typeof data !== 'object' || !Array.isArray(data.placements)) {
-                                    ui.notifications.warn('Only hudLayout v1 JSON can be imported.');
+                                const controller = ui.BG3HOTBAR.controller;
+                                if (!actor || !controller) {
+                                    ui.notifications.warn('Select an Actor before importing a layout.');
                                     return;
                                 }
-                                await ui.BG3HOTBAR.controller.apply(actor, [{ op: 'reset' }], {
+                                await importHudLayout({
+                                    actor,
+                                    data,
+                                    controller,
+                                    hasCurrentLayout: !!ui.BG3HOTBAR.manager.layout,
                                     baseSpec: ui.BG3HOTBAR.manager.getBaseSpec(),
                                 });
-                                const operations = [];
-                                for (const placement of data.placements) {
-                                    if (!placement?.uuid) continue;
-                                    operations.push({
-                                        op: 'move',
-                                        uuid: placement.uuid,
-                                        container: placement.container === 'weapon' ? 'weapon' : 'hotbar',
-                                        index: Number(placement.index) || 0,
-                                        slot: String(placement.slot ?? '0-0'),
-                                    });
-                                }
-                                for (const uuid of data.hidden ?? []) {
-                                    if (typeof uuid === 'string') operations.push({ op: 'hide', uuid });
-                                }
-                                if (Number.isFinite(Number(data.activeSet))) {
-                                    operations.push({ op: 'activeSet', index: Number(data.activeSet) });
-                                }
-                                if (operations.length > 0) {
-                                    await ui.BG3HOTBAR.controller.apply(actor, operations, {
-                                        baseSpec: ui.BG3HOTBAR.manager.getBaseSpec(),
-                                    });
-                                }
+                                ui.notifications.info('Hotbar layout imported.');
                               } catch (error) {
                                 console.error('Failed to import layout:', error);
-                                ui.notifications.error('Failed to import layout');
+                                ui.notifications.error(error?.code ? `Failed to import layout: ${error.code}` : 'Failed to import layout');
                               }
                             };
                             reader.readAsText(file);
