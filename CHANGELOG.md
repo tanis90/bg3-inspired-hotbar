@@ -1,3 +1,8 @@
+## [3.5.0-arcane.1] - 2026-12-07
+### HUD Rulebase
+- Activity 驱动的默认布局投影：PC/NPC 规则基、动作/附赠/反应/法术分区、被动栏、hudLayout v1 偏好合并。
+- 增量 DOM 更新、synthetic token base+delta live merge、逐 Actor 写权；快捷栏物品使用改走角色卡同一条 `Item#use` 入口。
+
 ## [3.4.5] - 2025-09-07
 ### Module Compatibility
 - **Token Loot Compatibility**: Hotbar now fills automatically after Token Loot grants items/currency. No setup needed.
