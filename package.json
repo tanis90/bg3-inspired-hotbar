@@ -1,0 +1,13 @@
+{
+  "name": "bg3-inspired-hotbar-rulebase",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/layout/*.test.js tests/ui/*.test.mjs",
+    "test:layout": "node --test tests/layout/*.test.js",
+    "test:ui": "node --test tests/ui/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

@@ -3,6 +3,8 @@ import { fromUuid } from "../../utils/foundryUtils.js";
 import { ControlsManager } from "../../managers/ControlsManager.js";
 import { MenuContainer } from "./MenuContainer.js";
 import { ContainerPopover } from "./ContainerPopover.js";
+import { collectActivationTypes } from "../../ui/activation-types.js";
+import { applyCellState } from "../../ui/cell-state.js";
 
 export class GridCell extends BG3Component {
     constructor(data, parent) {
@@ -35,11 +37,13 @@ export class GridCell extends BG3Component {
         let itemData = await this.item,
             data = super.getData();
         if(itemData) {
+            const activationTypes = collectActivationTypes(itemData);
             data = {...data, ...{
                     uuid: itemData.uuid,
                     name: itemData.name,
                     icon: itemData.img ?? 'icons/svg/book.svg',
-                    actionType: itemData.system?.activation?.type?.toLowerCase() ?? itemData.activation?.type?.toLowerCase() ?? null,
+                    actionType: itemData.system?.activation?.type?.toLowerCase() ?? itemData.activation?.type?.toLowerCase() ?? activationTypes[0] ?? null,
+                    activationTypes,
                     itemType: itemData.type,
                     quantity: itemData.system?.quantity && itemData.system?.quantity > 1 ? itemData.system?.quantity : false
                 },
@@ -52,6 +56,11 @@ export class GridCell extends BG3Component {
             if(itemData.type === 'feat') data = {...data, ...{featType: itemData.system?.type?.value || 'default'}};
         }
         return data;
+    }
+
+    setItem(item) {
+        this.data.item = item ?? null;
+        return this;
     }
 
     get item() {
@@ -123,20 +132,6 @@ export class GridCell extends BG3Component {
                     }
                 },
                 divider: {visibility: !this.data.item},
-                populate: {
-                    label: 'Auto-Populate This Container', icon: 'fas fa-magic',
-                    visibility: this.data.delOnly || (!ui.BG3HOTBAR.manager.actor && ui.BG3HOTBAR.manager.canGMHotbar()),
-                    click: () => {
-                        this._parent.menuItemAction('populate');
-                    }
-                },
-                sort: {
-                    label: 'Sort Items In This Container', icon: 'fas fa-sort',
-                    visibility: this.data.delOnly || (!ui.BG3HOTBAR.manager.actor && ui.BG3HOTBAR.manager.canGMHotbar()),
-                    click: () => {
-                        this._parent.menuItemAction('sort');
-                    }
-                },
                 clear: {
                     label: 'Clear Container', icon: 'fas fa-trash-alt',
                     click: () => {
@@ -199,6 +194,10 @@ export class GridCell extends BG3Component {
                 await ui.BG3HOTBAR.manager.persist();
                 break;
             case 'macro':
+                if (ui.BG3HOTBAR.manager.actor) {
+                    ui.notifications.warn("Macros can only be placed on the GM hotbar.");
+                    break;
+                }
                 try {
                     const cls = getDocumentClass("Macro"),
                         macro = new cls({name: cls.defaultName({type: "chat"}), type: "chat", scope: "global"}),
@@ -228,6 +227,8 @@ export class GridCell extends BG3Component {
     }
 
     async _registerEvents() {
+        if (this._eventsRegistered) return;
+        this._eventsRegistered = true;
         this.element.addEventListener('click', async (e) => {
             e.preventDefault();
             // e.stopPropagation();
@@ -331,77 +332,20 @@ export class GridCell extends BG3Component {
 
 
     /**
-     * Use item directly without targeting
+     * Use an item through the same native entry as the character sheet.
      * @param {Item} item - The item to use
      * @param {Event} event - The triggering event
-     * @param {Object} extraOptions - Additional options for item usage
      */
-    async useItemDirectly(item, event, extraOptions = {}) {
+    async useItemDirectly(item, event) {
         if(item.execute) {
             item.execute();
         } else if(item.use) {
-            // Check if target selector is enabled
-            const targetSelectorEnabled = game.settings.get('bg3-inspired-hotbar', 'enableTargetSelector') ?? true;
-            
-            // If target selector is enabled, check if this item needs targeting
-            if (targetSelectorEnabled && item.system?.activities?.size === 1) {
-                // Single activity item - check if it needs targeting
-                const activity = Array.from(item.system.activities.values())[0];
-                    const { needsActivityTargeting, getActivityTargetRequirements } = await import('../../utils/targetingRules.js');
-                
-                    if (needsActivityTargeting(activity)) {
-                    
-                    // Get current token
-                    const currentToken = ui.BG3HOTBAR.manager.token;
-                    if (!currentToken) {
-                        ui.notifications.warn("No token selected for targeting");
-                        return;
-                    }
-                    
-                    // Get targeting requirements
-                    const requirements = getActivityTargetRequirements(activity, item);
-                    
-                    // Create and show target selector
-                    const { TargetSelector } = await import('../../managers/TargetSelector.js');
-                    const targetSelector = new TargetSelector({
-                        token: currentToken,
-                        requirements: requirements
-                    });
-                    
-                    // Wait for target selection
-                    const selectedTargets = await targetSelector.select();
-                    
-                    // If no targets selected (cancelled), don't proceed
-                    if (!selectedTargets || selectedTargets.length === 0) {
-                        return;
-                    }
-                    
-                    // Set targets for the activity execution
-                    const targetIds = selectedTargets.map(t => t.id);
-                    canvas.tokens.setTargets(targetIds, { mode: "replace" });
-                    
-                    // Now execute the activity directly
-                    await activity.use();
-                    
-                    // Clear targets after a short delay
-                    setTimeout(() => {
-                        canvas.tokens.setTargets([], { mode: "replace" });
-                    }, 100);
-                    
-                    if (this._renderInner) this._renderInner();
-                    return;
-                }
-            }
-            
-            const options = {
-                configureDialog: targetSelectorEnabled, // Enable activity selection when target selector is on
-                legacy: false,
-                event: event,
-                ...extraOptions
-            };
-            if (event.ctrlKey) options.disadvantage = true;
-            if (event.altKey) options.advantage = true;
-            const used = await item.use(options, { event: event });
+            // 与角色卡完全同一条原生入口：sheet 的 item 点击是
+            //   item.use({ event }, { options: { sheet: this.#app } })
+            // 这里不再自己拼 configureDialog/legacy、也不再直接 activity.use()——
+            // dnd5e / midi-qol 的全自动、先出卡再点伤害等用户配置由同一条链决定。
+            const sheet = item.actor?.sheet ?? null;
+            const used = await item.use({ event }, sheet ? { options: { sheet } } : {});
             if (used) this._renderInner();
         } else if(item.sheet?.render) {
             item.sheet.render(true);
@@ -414,44 +358,73 @@ export class GridCell extends BG3Component {
         this.element.setAttribute('data-slot', slotKey);
         this.element.setAttribute('draggable', !!this.data.item);
         this.element.classList.toggle('has-item', !!this.data.item);
-        if(this.data.item) {
-            const itemData = await this.item;
-            if(itemData) {
-                this.element.dataset.actionType = itemData.system?.activation?.type?.toLowerCase() ?? itemData.activation?.type?.toLowerCase() ?? null;
-                this.element.dataset.itemType = itemData.type;
 
-                if (itemData.system?.activities) {
-                    const activityActionTypes = itemData.system.activities
-                      .values()
-                      .toArray()
-                      .filter((a) => !!a.activation?.type)
-                      .map((a) => a.activation.type);
+        const itemData = this.data.item ? await this.item : null;
+        const activationTypes = itemData ? collectActivationTypes(itemData) : [];
+        const isTwoHanded = !!(
+            itemData &&
+            itemData.type === 'weapon' &&
+            this.check2Handed(itemData)
+        );
+        const twoHandedBackground = isTwoHanded
+            ? `url(${itemData.img.startsWith('http') ? '' : '/'}${itemData.img})`
+            : null;
 
-                    this.element.dataset.activityActionTypes = [...new Set(activityActionTypes)].join(',');
-                }
+        // Always clear first: a cell can be reused for a different item type
+        // (pact spell -> weapon -> feat) and must not retain old state.
+        applyCellState({
+            element: this.element,
+            parentElement: this._parent?.element ?? null,
+            itemData,
+            activationTypes,
+            twoHandedBackground,
+        });
+    }
 
-                switch (itemData.type) {
-                    case 'spell':
-                        this.element.dataset.preparationMode = itemData.system.method ?? itemData.system.preparation?.mode;
-                        this.element.dataset.level = itemData.system.level;
-                        break;
-                    case 'feat':
-                        this.element.dataset.featType = itemData.system?.type?.value || 'default';
-                        break;
-                    case 'weapon':
-                        const is2h = this.check2Handed(itemData);
-                        this.element.classList.toggle('has-2h', is2h);
-                        if(is2h) this._parent.element.style.setProperty('--bg-2h', `url(${itemData.img.startsWith('http') ? '' : '/'}${itemData.img})`);
-                        else this._parent.element.style.removeProperty('--bg-2h');
-                        break;
-                    default:
-                        break;
-                }
+    /**
+     * Refresh only the uses/quantity badges on an existing cell. Unlike
+     * `_renderInner`, this never replaces the cell's DOM node.
+     */
+    async refreshUses() {
+        const itemData = await this.item;
+        if (!itemData) return false;
+
+        const canShowUses = itemData.hasLimitedUses &&
+            (game.user.isGM || !itemData.system?.hasOwnProperty('identified') || itemData.system.identified);
+        const uses = itemData.system?.uses;
+        const max = Number(uses?.max ?? 0);
+        const value = Number(uses?.value ?? 0);
+
+        let usesEl = this.element.querySelector('.hotbar-item-uses');
+        if (canShowUses && max > 0) {
+            if (!usesEl) {
+                usesEl = document.createElement('div');
+                usesEl.classList.add('hotbar-item-uses');
+                const image = this.element.querySelector('.hotbar-item');
+                if (image?.parentElement) image.parentElement.appendChild(usesEl);
+                else this.element.appendChild(usesEl);
             }
-        } else if($(this.element).hasClass('has-2h')) {
-            this.element.classList.remove('has-2h');
-            this._parent.element.style.removeProperty('--bg-2h');
+            usesEl.textContent = `${value}/${max}`;
+            usesEl.classList.toggle('depleted', value === 0);
+            this.element.querySelector('.hotbar-item')?.classList.toggle('depleted', value === 0);
+        } else if (usesEl) {
+            usesEl.remove();
         }
+
+        const quantity = itemData.system?.quantity;
+        let quantityEl = this.element.querySelector('.hotbar-item-quantity');
+        if (quantity && quantity > 1) {
+            if (!quantityEl) {
+                quantityEl = document.createElement('div');
+                quantityEl.classList.add('hotbar-item-quantity');
+                this.element.appendChild(quantityEl);
+            }
+            quantityEl.textContent = String(quantity);
+        } else if (quantityEl) {
+            quantityEl.remove();
+        }
+
+        return true;
     }
 }
 

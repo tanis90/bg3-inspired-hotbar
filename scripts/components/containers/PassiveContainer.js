@@ -1,6 +1,7 @@
 import { BG3CONFIG } from '../../utils/config.js';
 import { PassiveButton } from '../buttons/passiveButton.js';
 import { BG3Component } from "../component.js";
+import { isPassiveItem } from "../../ui/passive-item.js";
 
 export class PassiveContainer extends BG3Component {
     constructor(data) {
@@ -15,33 +16,57 @@ export class PassiveContainer extends BG3Component {
         return {type: 'simple', content: "Right-click to configure passive features"};
     }
 
-    get passivesList() {
-        if(!this.token && !this.actor) return null;
-
-        // Early return if no selected passives
-        if (!this.selectedPassives?.size) return [];
-
-        // Filter actor's items to only show selected passives that are actually passive
-        return this.actor.items.filter(item => 
-            item.type === "feat" && 
-            this.selectedPassives.has(item.uuid) &&
-            item.system.activities instanceof Map && 
-            item.system.activities.size === 0
-        );
+    get allPassives() {
+        if(!this.actor?.items) return [];
+        return this.actor.items.filter((item) => isPassiveItem(item));
     }
 
-    get selectedPassives() {
-        const saved = this.actor.getFlag(BG3CONFIG.MODULE_NAME, "selectedPassives");
-        if (saved && Array.isArray(saved)) return new Set(saved);
-        // Fallback: for unlinked tokens (or when no explicit selection exists), default to all passive feats
-        const isUnlinkedToken = this.token && this.token.actor?.id === this.actor?.id && !this.token.actorLink;
-        if (isUnlinkedToken) {
-            const allPassiveUuids = this.actor.items
-                .filter(item => item.type === "feat" && item.system.activities instanceof Map && item.system.activities.size === 0)
-                .map(item => item.uuid);
-            return new Set(allPassiveUuids);
+    /**
+     * Passives are derived by default. Explicit user choices are stored as
+     * `hide`/`unhide` operations in hudLayout, never in selectedPassives.
+     */
+    get hiddenSet() {
+        const projection = ui.BG3HOTBAR?.manager?.projection;
+        if (projection?.hasLayout && Array.isArray(projection.hidden)) return new Set(projection.hidden);
+
+        const layout = ui.BG3HOTBAR?.manager?.layout;
+        if (Array.isArray(layout?.hidden)) return new Set(layout.hidden);
+
+        // Legacy read-only compatibility: only consulted when no hudLayout
+        // exists. No new writes are made to this flag.
+        const legacy = this.actor?.getFlag?.(BG3CONFIG.MODULE_NAME, "selectedPassives");
+        if (!projection?.hasLayout && Array.isArray(legacy)) {
+            const selected = new Set(legacy);
+            const all = this.allPassives.map((item) => item.uuid);
+            return new Set(all.filter((uuid) => !selected.has(uuid)));
         }
-        return;
+        return new Set();
+    }
+
+    get passivesList() {
+        if(!this.token && !this.actor) return null;
+        const projection = ui.BG3HOTBAR?.manager?.projection;
+        const all = this.allPassives;
+
+        // If the core explicitly projects a passive section, that ordering and
+        // membership wins (including an intentionally empty section).
+        if (projection?.hasPassiveSection) {
+            const byUuid = new Map(all.map((item) => [item.uuid, item]));
+            const projected = projection.passiveUuids.map((uuid) => byUuid.get(uuid)).filter(Boolean);
+            // Legacy read-only selection: honour it only when no hudLayout has
+            // been written yet.
+            if (!projection.hasLayout) {
+                const legacy = this.actor?.getFlag?.(BG3CONFIG.MODULE_NAME, "selectedPassives");
+                if (Array.isArray(legacy)) {
+                    const selected = new Set(legacy);
+                    return projected.filter((item) => selected.has(item.uuid));
+                }
+            }
+            return projected;
+        }
+
+        const hidden = this.hiddenSet;
+        return all.filter((item) => !hidden.has(item.uuid));
     }
 
     async _registerEvents() {
@@ -52,23 +77,15 @@ export class PassiveContainer extends BG3Component {
         event.preventDefault();
         event.stopPropagation();
         if (event.button !== 2) return;
-                
-        // Get all available passive features from the actor
-        const availableFeatures = this.actor.items
-            .filter(item => {
-                // Only include feats with no activities (passive features)
-                return item.type === "feat" && 
-                       item.system.activities instanceof Map && 
-                       item.system.activities.size === 0;
-            })
-            .map(item => ({
-                uuid: item.uuid,
-                name: item.name,
-                img: item.img,
-                selected: this.selectedPassives?.has(item.uuid)
-            }));
 
-        // Create and show dialog using the template
+        const visible = new Set((this.passivesList ?? []).map((item) => item.uuid));
+        const availableFeatures = this.allPassives.map((item) => ({
+            uuid: item.uuid,
+            name: item.name,
+            img: item.img,
+            selected: visible.has(item.uuid)
+        }));
+
         const dialog = new Dialog({
             title: "Configure Passive Features",
             content: await renderTemplate(`modules/${BG3CONFIG.MODULE_NAME}/templates/dialog/passives-dialog.hbs`, {
@@ -79,18 +96,33 @@ export class PassiveContainer extends BG3Component {
                     icon: '<i class="fas fa-save"></i>',
                     label: "Save",
                     callback: async (html) => {
-                        // Use jQuery to query within the dialog's content container
                         const $dialogContent = $(html);
-                        // Find all checkboxes and build a new set based on their checked state
                         const newSelection = new Set();
                         $dialogContent.find("input.passives-checkbox").each(function() {
                             if ($(this).is(":checked")) {
                                 newSelection.add($(this).val());
                             }
                         });
-                        // Update our selection and persist it
-                        await this.actor.setFlag(BG3CONFIG.MODULE_NAME, "selectedPassives", Array.from(newSelection));
-                        this.render();
+
+                        const operations = [];
+                        for (const item of this.allPassives) {
+                            const wasVisible = visible.has(item.uuid);
+                            const nowVisible = newSelection.has(item.uuid);
+                            if (wasVisible && !nowVisible) operations.push({ op: "hide", uuid: item.uuid });
+                            if (!wasVisible && nowVisible) operations.push({ op: "unhide", uuid: item.uuid });
+                        }
+                        if (operations.length === 0) return;
+
+                        try {
+                            const controller = ui.BG3HOTBAR?.controller;
+                            if (!controller) throw new Error('layout controller unavailable');
+                            await controller.apply(this.actor, operations, {
+                                baseSpec: ui.BG3HOTBAR.manager.getBaseSpec(),
+                            });
+                        } catch (error) {
+                            console.error("BG3 Hotbar | Failed to save passive selection:", error);
+                            ui.notifications.error("Failed to save passive selection.");
+                        }
                     }
                 },
                 cancel: {
@@ -103,14 +135,11 @@ export class PassiveContainer extends BG3Component {
             classes: ["configure-passives", "bg3-hud-dialog"],
             resizable: false
         });
-        
+
         dialog.render(true);
 
-        // Add click handlers after dialog is rendered
         setTimeout(() => {
             const $rows = $('.passives-row');
-            
-            // Click handlers for rows
             $rows.on('click', function(e) {
                 if (!$(e.target).is('input')) {
                     const checkbox = $(this).find('input[type="checkbox"]');
@@ -119,15 +148,13 @@ export class PassiveContainer extends BG3Component {
             });
         }, 100);
     }
-    
+
     async render() {
         await super.render();
         const passivesList = this.passivesList;
-        
-        // Clear existing content
+
         this.element.innerHTML = '';
-        
-        // Only render passives if there are selected ones
+
         if (passivesList && passivesList.length > 0) {
             const passives = passivesList.map((passive) => new PassiveButton({item: passive}, this));
             for(const passive of passives) this.element.appendChild(passive.element);

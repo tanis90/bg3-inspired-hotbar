@@ -1,10 +1,10 @@
-import { BG3CONFIG, shouldEnforceSpellPreparation } from "../utils/config.js";
-import { AutoSort } from "./AutoSort.js";
+import { BG3CONFIG } from "../utils/config.js";
 
 export class AutoPopulateContainer {
-  static async populateContainer(container, itemTypes = []) {
-    const dialog = new AutoPopulateDialog(container);
-    return dialog._populateContainer(itemTypes);
+  static async populateContainer() {
+    console.warn("BG3 Hotbar | Auto-populate is retired; use drag/drop or Actor item grants.");
+    ui.notifications?.warn?.("Auto-populate is retired. Drag items onto the hotbar instead.");
+    return 0;
   }
 
   static _getExistingUuids() {
@@ -32,6 +32,15 @@ export class AutoPopulateContainer {
         return 0;
       }
 
+      const cols = Number(container.data?.cols ?? 0);
+      const rows = Number(container.data?.rows ?? 0);
+      const capacity = Math.max(0, cols * rows);
+      const used = Object.keys(container.data?.items ?? {}).length;
+      if (items.length > capacity - used) {
+        console.warn("BG3 Hotbar | Auto-populate skipped: not enough free slots.");
+        ui.notifications?.warn?.("Auto-populate skipped: not enough free slots.");
+        return 0;
+      }
       addedCount = await this._addItemsExpandingContainer(items, container);
       
       // Render container and persist changes if we still have permission
@@ -164,104 +173,9 @@ export class AutoPopulateDialog extends Dialog {
         });
     }
     
-    async _populateContainer(selectedTypes) {
-        if (!this.actor) return;
-    
-        try {
-          // Get all items from the actor that match the selected types
-          const itemsWithActivities = [];
-          
-          // Process all items from the actor
-          for (const item of this.actor.items) {
-            // Enhanced filtering logic to handle consumable subtypes
-            let includeItem = false;
-            
-            for (const selectedType of selectedTypes) {
-              if (selectedType.includes(':')) {
-                // Handle subtype (e.g., "consumable:potion")
-                const [mainType, subType] = selectedType.split(':');
-                if (item.type === mainType && item.system?.type?.value === subType) {
-                  includeItem = true;
-                  break;
-                }
-              } else {
-                // Handle main type (e.g., "weapon")
-                if (item.type === selectedType) {
-                  includeItem = true;
-                  break;
-                }
-              }
-            }
-            
-            // Skip if item doesn't match any selected types or is already in hotbar
-            if (!includeItem
-              || Object.values(ui.BG3HOTBAR.components.weapon.components.combat[0].data.items).find(i => i.uuid === item.uuid)
-              || ui.BG3HOTBAR.components.weapon?.components?.weapon?.reduce((acc, curr) => acc.concat(Object.values(curr.data.items)), []).find(i => i.uuid === item.uuid)
-            ) continue;
-            
-            // For spells, check preparation state unless bypassed by setting
-            if (item.type === "spell") {
-              const enforcePreparation = shouldEnforceSpellPreparation(this.actor, ui.BG3HOTBAR.manager.currentTokenId);
-                
-              if (enforcePreparation) {
-                const method = item.system?.method ?? item.system?.preparation?.mode;
-                const prepared = item.system?.prepared ?? item.system?.preparation?.prepared;
-                // Skip if it's an unprepared "prepared" spell
-                if (!prepared && method === "prepared") continue;
-                // Include if it's prepared or has a valid casting mode
-                if (!prepared && !["pact", "apothecary", "atwill", "innate", "ritual", "always"].includes(method)) continue;
-              }
-            }
-            
-            // Check if the item has activities or is usable
-            const activities = item.system?.activities;
-            const hasActivities = (activities instanceof Map && activities.size > 0) ||
-                                (item.system?.activation?.type && item.system?.activation?.type !== "none");
-            
-            if (hasActivities || game.settings.get(BG3CONFIG.MODULE_NAME, 'noActivityAutoPopulate')) {
-              itemsWithActivities.push({
-                uuid: item.uuid,
-              });
-            }
-          }
-          
-          if (itemsWithActivities.length === 0) {
-            ui.notifications.warn("No items found matching the selected criteria.");
-            return;
-          }
-    
-          // Sort items using unified sorter with fresh data
-          const sortedItems = await AutoSort.sortUuidEntries(itemsWithActivities);
-          
-          // Get existing UUIDs to prevent duplicates
-          const existingUuids = AutoPopulateContainer._getExistingUuids();
-          
-          // Filter out items that already exist in the hotbar
-          const newItems = sortedItems.filter(item => !existingUuids.has(item.uuid));
-          
-          if (newItems.length === 0) {
-            ui.notifications.warn("All matching items are already in the hotbar.");
-            return;
-          }
-    
-          // Clear the container if requested
-          if (this.container.data.items === undefined) {
-            this.container.data = { items: {}, cols: this.container.data.cols, rows: this.container.data.rows };
-          }
-          
-          // Add items to container
-          const addedCount = await AutoPopulateContainer._addItemsToContainer(newItems, this.container);
-          
-          if (addedCount > 0) {
-            ui.notifications.info(`Added ${addedCount} items to the hotbar.`);
-          } else {
-            ui.notifications.warn("No items could be added to the hotbar.");
-          }
-          
-        } catch (error) {
-          console.error("BG3 Inspired Hotbar | Error auto-populating hotbar:", error);
-          ui.notifications.error("Error populating hotbar. See console for details.");
-          throw error;
-        }
+    async _populateContainer() {
+        console.warn("BG3 Hotbar | Auto-populate is retired; no items were changed.");
+        ui.notifications?.warn?.("Auto-populate is retired. Drag items onto the hotbar instead.");
+        return 0;
     }
 }
