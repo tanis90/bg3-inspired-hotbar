@@ -332,77 +332,20 @@ export class GridCell extends BG3Component {
 
 
     /**
-     * Use item directly without targeting
+     * Use an item through the same native entry as the character sheet.
      * @param {Item} item - The item to use
      * @param {Event} event - The triggering event
-     * @param {Object} extraOptions - Additional options for item usage
      */
-    async useItemDirectly(item, event, extraOptions = {}) {
+    async useItemDirectly(item, event) {
         if(item.execute) {
             item.execute();
         } else if(item.use) {
-            // Check if target selector is enabled
-            const targetSelectorEnabled = game.settings.get('bg3-inspired-hotbar', 'enableTargetSelector') ?? true;
-            
-            // If target selector is enabled, check if this item needs targeting
-            if (targetSelectorEnabled && item.system?.activities?.size === 1) {
-                // Single activity item - check if it needs targeting
-                const activity = Array.from(item.system.activities.values())[0];
-                    const { needsActivityTargeting, getActivityTargetRequirements } = await import('../../utils/targetingRules.js');
-                
-                    if (needsActivityTargeting(activity)) {
-                    
-                    // Get current token
-                    const currentToken = ui.BG3HOTBAR.manager.token;
-                    if (!currentToken) {
-                        ui.notifications.warn("No token selected for targeting");
-                        return;
-                    }
-                    
-                    // Get targeting requirements
-                    const requirements = getActivityTargetRequirements(activity, item);
-                    
-                    // Create and show target selector
-                    const { TargetSelector } = await import('../../managers/TargetSelector.js');
-                    const targetSelector = new TargetSelector({
-                        token: currentToken,
-                        requirements: requirements
-                    });
-                    
-                    // Wait for target selection
-                    const selectedTargets = await targetSelector.select();
-                    
-                    // If no targets selected (cancelled), don't proceed
-                    if (!selectedTargets || selectedTargets.length === 0) {
-                        return;
-                    }
-                    
-                    // Set targets for the activity execution
-                    const targetIds = selectedTargets.map(t => t.id);
-                    canvas.tokens.setTargets(targetIds, { mode: "replace" });
-                    
-                    // Now execute the activity directly
-                    await activity.use();
-                    
-                    // Clear targets after a short delay
-                    setTimeout(() => {
-                        canvas.tokens.setTargets([], { mode: "replace" });
-                    }, 100);
-                    
-                    if (this._renderInner) this._renderInner();
-                    return;
-                }
-            }
-            
-            const options = {
-                configureDialog: targetSelectorEnabled, // Enable activity selection when target selector is on
-                legacy: false,
-                event: event,
-                ...extraOptions
-            };
-            if (event.ctrlKey) options.disadvantage = true;
-            if (event.altKey) options.advantage = true;
-            const used = await item.use(options, { event: event });
+            // 与角色卡完全同一条原生入口：sheet 的 item 点击是
+            //   item.use({ event }, { options: { sheet: this.#app } })
+            // 这里不再自己拼 configureDialog/legacy、也不再直接 activity.use()——
+            // dnd5e / midi-qol 的全自动、先出卡再点伤害等用户配置由同一条链决定。
+            const sheet = item.actor?.sheet ?? null;
+            const used = await item.use({ event }, sheet ? { options: { sheet } } : {});
             if (used) this._renderInner();
         } else if(item.sheet?.render) {
             item.sheet.render(true);
